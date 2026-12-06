@@ -3,8 +3,8 @@
 ;  Team : 25F-3044 Abdul Rehman, 25F-3085 Mirza Asad Ali, 25F-3047 Umair Bilal
 ;  Build: nasm -f bin mario.asm -o MARIO.COM   (or BUILD.BAT)
 ;
-;  VERSION 3 OF 8  -  modules 1 to 3 are done.
-;  New in this version: Module 3 - Sprites.
+;  VERSION 4 OF 8  -  modules 1 to 4 are done.
+;  New in this version: Module 4 - Frame Buffer and Camera.
 ;  Procedures of later modules are empty stubs at the end of the file,
 ;  and a small test section shows what this module can do.
 ;
@@ -1367,83 +1367,236 @@ tile_pole:
 tile_door:
         times 16 db  2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2   ; KKKKKKKKKKKKKKKK
 
+; ############################################################################
+;  MODULE 4 OF 8: FRAME BUFFER AND CAMERA
+;  Covers manual modules 5 (Frame Buffer) and 6 (Camera and Scrolling).
+; ############################################################################
+
 ; ============================================================================
-;  TEST CODE FOR MODULE 3 ONLY  (it is removed in module 4)
-;  Draws the sky, the start of the level and some of our sprites
-;  (Small, Super and jumping Mario, Goomba, Koopa, mushroom, coin),
-;  waits for a key and goes back to DOS.
+;  MANUAL MODULE 5 - FRAME BUFFER
+;  The picture is drawn in a second 64000-byte segment and then copied to
+;  the screen in one go, so the player never sees half a frame (no flicker).
+; ============================================================================
+
+; AllocFrameBuffer - shrink our program to 64 KB (INT 21h AH=4Ah), then ask
+; DOS for 64000 bytes (INT 21h AH=48h).  The new segment goes in fb_seg.
+; Out: CF = 1 if DOS has no memory.   Keeps: all registers
+AllocFrameBuffer:
+        push ax
+        push bx
+        push es
+        push cs
+        pop  es                     ; ES = our own segment (the PSP)
+        mov  ah, 4Ah
+        mov  bx, COM_PARAGRAPHS
+        int  21h
+        jc   .fail
+        mov  ah, 48h
+        mov  bx, FB_PARAGRAPHS
+        int  21h
+        jc   .fail
+        mov  [fb_seg], ax
+        clc
+.fail:  pop  es                     ; POP does not change the carry flag
+        pop  bx
+        pop  ax
+        ret
+
+; FreeFrameBuffer - give the memory back to DOS (INT 21h AH=49h).
+FreeFrameBuffer:
+        push ax
+        push es
+        mov  ax, [fb_seg]
+        or   ax, ax
+        jz   .done
+        mov  es, ax
+        mov  ah, 49h
+        int  21h
+.done:  pop  es
+        pop  ax
+        ret
+
+; ClearFrameBuffer - start of a frame: sky in rows 0..191, black in the last
+; 8 rows.  REP STOSW writes two pixels at a time.   Keeps: all registers
+ClearFrameBuffer:
+        push ax
+        push cx
+        push di
+        push es
+        mov  es, [fb_seg]
+        xor  di, di
+        cld
+        mov  ax, (C_SKY << 8) | C_SKY
+        mov  cx, FB_PLAY_WORDS
+        rep  stosw
+        mov  ax, (C_BLACK << 8) | C_BLACK
+        mov  cx, FB_STRIP_WORDS
+        rep  stosw
+        pop  es
+        pop  di
+        pop  cx
+        pop  ax
+        ret
+
+; ClearScreenColour(colour) - fill the whole buffer with one colour.
+ClearScreenColour:
+        push bp
+        mov  bp, sp
+        push ax
+        push cx
+        push di
+        push es
+        mov  es, [fb_seg]
+        xor  di, di
+        cld
+        mov  al, [bp+4]
+        mov  ah, al
+        mov  cx, FB_WORDS
+        rep  stosw
+        pop  es
+        pop  di
+        pop  cx
+        pop  ax
+        pop  bp
+        ret  2
+
+; CopyFrameBuffer - end of a frame: copy the buffer to video memory with one
+; REP MOVSW (32000 words).  DS points at the buffer during the copy and is
+; put back afterwards.   Keeps: all registers
+CopyFrameBuffer:
+        push ax
+        push cx
+        push si
+        push di
+        push ds
+        push es
+        mov  ax, VIDEO_SEG
+        mov  es, ax
+        mov  ax, [fb_seg]           ; read this before DS changes
+        mov  ds, ax
+        xor  si, si
+        xor  di, di
+        mov  cx, FB_WORDS
+        cld
+        rep  movsw
+        pop  es
+        pop  ds
+        pop  di
+        pop  si
+        pop  cx
+        pop  ax
+        ret
+
+; ============================================================================
+;  MANUAL MODULE 6 - CAMERA AND SCROLLING
+;  Everything lives in world coordinates.  Only drawing uses
+;  screen_x = world_x - camera_x.
+; ============================================================================
+
+; UpdateCamera - the camera rule of Section 5.3, once per frame after Mario
+; has moved:
+;   1. screen_x = mario_world_x - camera_x
+;   2. if screen_x > 160 then new_camera = mario_world_x - 160
+;   3. new_camera is never more than 640 (end of the level)
+;   4. the camera never goes back to the left
+;   5. Mario cannot walk off the left edge of the screen (speed becomes 0)
+;   6. only whole pixels are used, so the picture does not shake
+; Keeps: all registers
+UpdateCamera:
+        push ax
+        push bx
+        mov  bx, [mario_world_x]
+        mov  ax, bx
+        sub  ax, [camera_x]         ; 1
+        cmp  ax, CAMERA_FOLLOW_X
+        jle  .left_wall             ; 2: not past the middle yet
+        mov  ax, bx
+        sub  ax, CAMERA_FOLLOW_X
+        cmp  ax, CAMERA_MAX         ; 3
+        jle  .not_end
+        mov  ax, CAMERA_MAX
+.not_end:
+        cmp  ax, [camera_x]         ; 4
+        jle  .left_wall
+        mov  [camera_x], ax
+.left_wall:                         ; 5
+        mov  ax, [camera_x]
+        cmp  bx, ax
+        jge  .done
+        mov  [mario_world_x], ax
+        mov  byte [mario_world_x_fr], 0
+        mov  word [mario_vx], 0
+.done:  pop  bx
+        pop  ax
+        ret
+
+; WorldToScreen(world_x) - Out: AX = world_x - camera_x
+WorldToScreen:
+        push bp
+        mov  bp, sp
+        mov  ax, [bp+4]
+        sub  ax, [camera_x]
+        pop  bp
+        ret  2
+
+; IsOnScreen(screen_x) - Out: AX = 1 if -16 < screen_x < 320, else 0
+IsOnScreen:
+        push bp
+        mov  bp, sp
+        mov  ax, [bp+4]
+        cmp  ax, -TILE_SIZE
+        jle  .no
+        cmp  ax, SCREEN_W
+        jge  .no
+        mov  ax, 1
+        jmp  .done
+.no:    xor  ax, ax
+.done:  pop  bp
+        ret  2
+
+; ============================================================================
+;  TEST CODE FOR MODULE 4 ONLY  (it is removed in module 5)
+;  Everything is drawn in the frame buffer and copied to the screen
+;  in one go.  Right / Left arrow moves the camera 8 pixels (BIOS keys),
+;  Esc goes back to DOS.
 ; ============================================================================
 
 RunState:
-        push C_SKY                  ; sky
-        push PLAY_H
-        push SCREEN_W
-        push 0
-        push 0
-        call FillRect
-        call ResetMap
-        call DrawMap                ; tiles use DrawSprite now
-        push 0                      ; Small Mario
-        push spr_small_stand
-        push 144
-        push 24
-        call DrawSprite
-        push SPR_MIRROR             ; Small Mario walking, facing left
-        push spr_small_run
-        push 144
-        push 48
-        call DrawSprite
-        push 0                      ; jumping Mario
-        push spr_small_jump
-        push 104
-        push 84
-        call DrawSprite
-        push SPR_TALL               ; Super Mario (16x32)
-        push spr_super_stand
-        push 128
-        push 132
-        call DrawSprite
-        push 0                      ; mushroom on top of the "?" block
-        push spr_mushroom
-        push 80
-        push 112
-        call DrawSprite
-        push 0                      ; coin above the first "?" block
-        push spr_coin
-        push 80
-        push 64
-        call DrawSprite
-        push 0                      ; Goomba
-        push spr_goomba
-        push 144
-        push 200
-        call DrawSprite
-        push SPR_MIRROR             ; Koopa facing right
-        push spr_koopa
-        push 144
-        push 288
-        call DrawSprite
-        call WaitKey
-        mov  word [game_state], ST_EXIT
-        ret
-
-; AllocFrameBuffer - there is no frame buffer yet (module 4), so we draw
-; straight on the screen: video memory is used as the "buffer".
-AllocFrameBuffer:
-        mov  word [fb_seg], VIDEO_SEG
-        clc
-        ret
-
-; WaitKey - wait for any key with the BIOS (INT 16h).  Our own keyboard
-; handler comes in module 5.   Keeps: all registers
-WaitKey:
         push ax
-        mov  ah, 00h
+        call ResetMap
+.frame: call ClearFrameBuffer
+        call DrawMap
+        push 0                      ; Mario at his start, through the camera
+        push spr_small_stand
+        push MARIO_START_Y
+        push MARIO_START_X
+        call WorldToScreen
+        push ax
+        call DrawSprite
+        call CopyFrameBuffer
+        mov  ah, 00h                ; wait for a key, AH = scan code
         int  16h
+        cmp  ah, SC_ESC
+        je   .quit
+        cmp  ah, SC_RIGHT
+        jne  .left
+        add  word [camera_x], 8
+        cmp  word [camera_x], CAMERA_MAX
+        jle  .frame
+        mov  word [camera_x], CAMERA_MAX
+        jmp  .frame
+.left:  cmp  ah, SC_LEFT
+        jne  .frame
+        sub  word [camera_x], 8
+        jge  .frame
+        mov  word [camera_x], 0
+        jmp  .frame
+.quit:  mov  word [game_state], ST_EXIT
         pop  ax
         ret
 
 ShutdownProgram:
+        call FreeFrameBuffer
         call SetTextMode
         mov  ax, 4C00h
         int  21h
@@ -1453,8 +1606,6 @@ ShutdownProgram:
 ;  They only let this version assemble and run; each one is replaced
 ;  by the real code in the module shown next to it.
 ; ============================================================================
-ClearScreenColour:
-        ret  2                      ; real one in module 4
 InstallKeyboard:
         ret                         ; real one in module 5
 InstallTimer:
