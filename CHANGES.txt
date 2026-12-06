@@ -1,27 +1,26 @@
-MODULE 7 OF 8 - ENEMIES, BLOCKS AND ITEMS
+MODULE 8 OF 8 - HUD, GAME STATES, WIN AND LOSE
 ============================================================
 
 Made by : Umair Bilal (25F-3047)
-Version : modules 1 to 7 are done
+Version : modules 1 to 8 are done
 
 NEW IN THIS VERSION
 -------------------
-Goombas, Koopas, shells (kick, slide, kill), stomp chain, hurt and invulnerability, "?" blocks, bricks, map coins, coin pop, mushroom.
+AddScore (32-bit), our 8x8 font, PrintNumber, the HUD, the state machine (jump table), title, pause, life lost, level complete and game over screens, flag pole and win sequence, ResetLevel, NewGame, clean exit. This is the complete game.
 
 HOW TO TEST (in DOSBox)
 -----------------------
 BUILD
 MARIO
-Run MARIO: stomp enemies, kick shells, hit blocks, take the mushroom. If Mario dies the level starts again (no lives, HUD or screens yet). Esc exits.
+Run MARIO: the full game. Debug keys: C (colour test on the title), F1 (time = 5), F2 (+99 coins).
 
 NOTE
 ----
-Procedures that belong to later modules are empty stubs at the end
-of mario.asm, and a small "TEST CODE" section shows what this module
-can do.  Both are removed when the next module is added.
+No stubs and no test code are left: this is the final game.
+MARIO.COM is byte for byte the same as the submitted version.
 
 Lines added since the last version  : 991
-Lines removed since the last version: 8
-Total lines in mario.asm            : 3370
+Lines removed since the last version: 52
+Total lines in mario.asm            : 4309
 
 test_screen.png shows what this version looks like when it runs.

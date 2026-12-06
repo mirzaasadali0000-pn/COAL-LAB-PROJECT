@@ -3,10 +3,9 @@
 ;  Team : 25F-3044 Abdul Rehman, 25F-3085 Mirza Asad Ali, 25F-3047 Umair Bilal
 ;  Build: nasm -f bin mario.asm -o MARIO.COM   (or BUILD.BAT)
 ;
-;  VERSION 7 OF 8  -  modules 1 to 7 are done.
-;  New in this version: Module 7 - Enemies, Blocks and Items.
-;  Procedures of later modules are empty stubs at the end of the file,
-;  and a small test section shows what this module can do.
+;  VERSION 8 OF 8  -  modules 1 to 8 are done.
+;  New in this version: Module 8 - HUD, Game States, Win and Lose.
+;  All 8 modules are done: this is the complete game.
 ;
 ;  Our 8 modules:
 ;    1 program skeleton       2 video and level map   3 sprites
@@ -3292,63 +3291,1013 @@ DrawItems:
         pop  ax
         ret
 
+; ############################################################################
+;  MODULE 8 OF 8: HUD, GAME STATES, WIN AND LOSE
+;  Covers manual modules 13 (Score, Health, Lives and HUD), 14 (Game States, Screens and Menus)
+;  and 15 (Win, Lose, Restart and Clean Exit).
+; ############################################################################
+
 ; ============================================================================
-;  TEST CODE FOR MODULE 7 ONLY  (it is removed in module 8)
-;  Enemies, shells, "?" blocks, bricks, coins and mushrooms work.
-;  Score and coins are counted but there is no HUD yet (module 8).
-;  If Mario dies (enemy or pit) the level simply starts again.
-;  Esc goes back to DOS.
+;  MANUAL MODULE 13 - SCORE, HEALTH, LIVES AND HUD
 ; ============================================================================
 
-RunState:
+; Our 8x8 font, ASCII 32 (space) to 92.  8 bytes per letter, one byte per
+; row, left pixel = bit 7.  '[' is a full heart, '\' an empty heart and
+; '*' a small x.
+font_data:
+        times 8 db 0                                          ; 32 space
+        db 10h,10h,10h,10h,10h,00h,10h,00h   ; 33  !
+        times 8 db 0                                          ; 34 (not used)
+        times 8 db 0                                          ; 35 (not used)
+        times 8 db 0                                          ; 36 (not used)
+        times 8 db 0                                          ; 37 (not used)
+        times 8 db 0                                          ; 38 (not used)
+        db 10h,10h,00h,00h,00h,00h,00h,00h   ; 39  '
+        db 08h,10h,20h,20h,20h,10h,08h,00h   ; 40  (
+        db 20h,10h,08h,08h,08h,10h,20h,00h   ; 41  )
+        db 00h,00h,44h,28h,10h,28h,44h,00h   ; 42  small x
+        db 00h,10h,10h,7Ch,10h,10h,00h,00h   ; 43  +
+        db 00h,00h,00h,00h,30h,10h,20h,00h   ; 44  ,
+        db 00h,00h,00h,7Ch,00h,00h,00h,00h   ; 45  -
+        db 00h,00h,00h,00h,00h,30h,30h,00h   ; 46  .
+        db 04h,04h,08h,10h,20h,40h,40h,00h   ; 47  /
+        db 38h,44h,4Ch,54h,64h,44h,38h,00h   ; 48  0
+        db 10h,30h,10h,10h,10h,10h,38h,00h   ; 49  1
+        db 38h,44h,04h,08h,10h,20h,7Ch,00h   ; 50  2
+        db 7Ch,08h,10h,08h,04h,44h,38h,00h   ; 51  3
+        db 08h,18h,28h,48h,7Ch,08h,08h,00h   ; 52  4
+        db 7Ch,40h,78h,04h,04h,44h,38h,00h   ; 53  5
+        db 18h,20h,40h,78h,44h,44h,38h,00h   ; 54  6
+        db 7Ch,04h,08h,10h,20h,20h,20h,00h   ; 55  7
+        db 38h,44h,44h,38h,44h,44h,38h,00h   ; 56  8
+        db 38h,44h,44h,3Ch,04h,08h,30h,00h   ; 57  9
+        db 00h,30h,30h,00h,30h,30h,00h,00h   ; 58  :
+        times 8 db 0                                          ; 59 (not used)
+        db 04h,08h,10h,20h,10h,08h,04h,00h   ; 60  <
+        db 00h,00h,7Ch,00h,7Ch,00h,00h,00h   ; 61  =
+        db 40h,20h,10h,08h,10h,20h,40h,00h   ; 62  >
+        db 38h,44h,04h,08h,10h,00h,10h,00h   ; 63  ?
+        times 8 db 0                                          ; 64 (not used)
+        db 38h,44h,44h,7Ch,44h,44h,44h,00h   ; 65  A
+        db 78h,44h,44h,78h,44h,44h,78h,00h   ; 66  B
+        db 38h,44h,40h,40h,40h,44h,38h,00h   ; 67  C
+        db 78h,44h,44h,44h,44h,44h,78h,00h   ; 68  D
+        db 7Ch,40h,40h,78h,40h,40h,7Ch,00h   ; 69  E
+        db 7Ch,40h,40h,78h,40h,40h,40h,00h   ; 70  F
+        db 38h,44h,40h,5Ch,44h,44h,3Ch,00h   ; 71  G
+        db 44h,44h,44h,7Ch,44h,44h,44h,00h   ; 72  H
+        db 38h,10h,10h,10h,10h,10h,38h,00h   ; 73  I
+        db 1Ch,08h,08h,08h,48h,48h,30h,00h   ; 74  J
+        db 44h,48h,50h,60h,50h,48h,44h,00h   ; 75  K
+        db 40h,40h,40h,40h,40h,40h,7Ch,00h   ; 76  L
+        db 44h,6Ch,54h,54h,44h,44h,44h,00h   ; 77  M
+        db 44h,64h,54h,4Ch,44h,44h,44h,00h   ; 78  N
+        db 38h,44h,44h,44h,44h,44h,38h,00h   ; 79  O
+        db 78h,44h,44h,78h,40h,40h,40h,00h   ; 80  P
+        db 38h,44h,44h,44h,54h,48h,34h,00h   ; 81  Q
+        db 78h,44h,44h,78h,50h,48h,44h,00h   ; 82  R
+        db 3Ch,40h,40h,38h,04h,04h,78h,00h   ; 83  S
+        db 7Ch,10h,10h,10h,10h,10h,10h,00h   ; 84  T
+        db 44h,44h,44h,44h,44h,44h,38h,00h   ; 85  U
+        db 44h,44h,44h,44h,44h,28h,10h,00h   ; 86  V
+        db 44h,44h,44h,54h,54h,6Ch,44h,00h   ; 87  W
+        db 44h,44h,28h,10h,28h,44h,44h,00h   ; 88  X
+        db 44h,44h,28h,10h,10h,10h,10h,00h   ; 89  Y
+        db 7Ch,04h,08h,10h,20h,40h,7Ch,00h   ; 90  Z
+        db 6Ch,0FEh,0FEh,0FEh,7Ch,38h,10h,00h   ; 91  filled heart
+        db 6Ch,92h,82h,82h,44h,28h,10h,00h   ; 92  empty heart
+FONT_FIRST      equ 32
+FONT_LAST       equ 92
+
+; AddScore(points) - every point and every extra life goes through here.
+; Points are added to the 32-bit score with ADD + ADC and the score never
+; goes above 999,999 (000F423Fh).  AddScore(SCORE_1UP) gives a life instead
+; (never more than 99).   Keeps: all registers
+AddScore:
+        push bp
+        mov  bp, sp
         push ax
-        cmp  byte [test_ready], 0
-        jne  .go
-        call ResetMap
-        call ResetMario
-        call ResetEnemies
-        call ResetItems
-        mov  word [camera_x], 0
-        mov  byte [death_cause], DEATH_NONE
-        mov  word [block_hit_col], 0FFFFh
-        mov  byte [test_ready], 1
-.go:    push SC_ESC
-        call KeyHit
-        or   ax, ax
-        jz   .play
-        mov  word [game_state], ST_EXIT
+        mov  ax, [bp+4]
+        cmp  ax, SCORE_1UP
+        jne  .points
+        cmp  word [lives], MAX_LIVES
+        jae  .done
+        inc  word [lives]
         jmp  .done
-.play:  call ReadPlayerInput
-        call UpdateMario
-        call UpdateEnemies
-        call UpdateItems
-        call ResolveMarioEnemies
-        call ResolveMarioItems
-        call CollectMapCoins
-        call ProcessBlockHit
-        cmp  word [invuln_timer], 0
-        je   .dead
-        dec  word [invuln_timer]
-.dead:  cmp  byte [death_cause], DEATH_NONE
-        jne  .again
-        call CheckPit
-        or   ax, ax
-        jz   .camera
-.again: mov  byte [test_ready], 0   ; died: start the level again
-.camera:
-        call UpdateCamera
+.points:
+        add  [score_lo], ax
+        adc  word [score_hi], 0     ; carry goes into the high word
+        cmp  word [score_hi], 000Fh
+        jb   .done
+        ja   .clamp
+        cmp  word [score_lo], 423Fh
+        jbe  .done
+.clamp: mov  word [score_hi], 000Fh
+        mov  word [score_lo], 423Fh
+.done:  pop  ax
+        pop  bp
+        ret  2
+
+; DrawChar(x, y, char, colour, scale) - one letter of our font.
+; Each row byte is shifted left; every 1 bit that falls into the carry is a
+; pixel.  Scale 1 writes straight into the buffer (must be fully on the
+; screen); a bigger scale draws each pixel as a scale x scale FillRect.
+; Keeps: all registers
+DrawChar:
+        push bp
+        mov  bp, sp
+        push ax
+        push bx
+        push cx
+        push dx
+        push si
+        push di
+        push es
+        mov  si, [bp+8]
+        cmp  si, FONT_FIRST
+        jb   .no_char
+        cmp  si, FONT_LAST
+        jbe  .ok
+.no_char:
+        jmp  .done
+.ok:    sub  si, FONT_FIRST
+        shl  si, 3
+        add  si, font_data          ; SI -> first row of the letter
+        mov  di, [bp+12]            ; DI = scale
+        cmp  di, 1
+        jne  .big
+        mov  es, [fb_seg]           ; ---- scale 1 ----
+        mov  ax, [bp+6]
+        mov  di, ax
+        shl  di, 8
+        shl  ax, 6
+        add  di, ax
+        add  di, [bp+4]             ; DI = y*320 + x
+        mov  ah, [bp+10]            ; AH = colour
+        mov  dx, 8
+.frow:  mov  al, [si]
+        mov  cx, 8
+        mov  bx, di
+.fcol:  shl  al, 1
+        jnc  .fnext
+        mov  [es:bx], ah
+.fnext: inc  bx
+        loop .fcol
+        inc  si
+        add  di, SCREEN_W
+        dec  dx
+        jnz  .frow
+        jmp  .done
+.big:   mov  dx, [bp+6]             ; ---- bigger: DX = y of the row ----
+        mov  ch, 8                  ; CH = rows left
+.brow:  mov  al, [si]
+        mov  bx, [bp+4]             ; BX = x of the pixel
+        mov  cl, 8                  ; CL = pixels left in the row
+.bcol:  shl  al, 1
+        jnc  .bnext
+        push word [bp+10]
+        push di
+        push di
+        push dx
+        push bx
+        call FillRect
+.bnext: add  bx, di
+        dec  cl
+        jnz  .bcol
+        inc  si
+        add  dx, di
+        dec  ch
+        jnz  .brow
+.done:  pop  es
+        pop  di
+        pop  si
+        pop  dx
+        pop  cx
+        pop  bx
+        pop  ax
+        pop  bp
+        ret  10
+
+; DrawText(x, y, string, colour, scale) - a 0-ended string.
+DrawText:
+        push bp
+        mov  bp, sp
+        push ax
+        push bx
+        push cx
+        push si
+        mov  si, [bp+8]
+        mov  bx, [bp+4]
+        mov  cx, [bp+12]
+        shl  cx, 3                  ; letter width = 8 * scale
+.next:  mov  al, [si]
+        or   al, al
+        jz   .done
+        xor  ah, ah
+        push word [bp+12]
+        push word [bp+10]
+        push ax
+        push word [bp+6]
+        push bx
+        call DrawChar
+        add  bx, cx
+        inc  si
+        jmp  .next
+.done:  pop  si
+        pop  cx
+        pop  bx
+        pop  ax
+        pop  bp
+        ret  10
+
+; DrawTextList(list) - draw a list of fixed texts.  Each entry is
+; "dw string, x, y, colour, scale"; the list ends with dw 0.
+DrawTextList:
+        push bp
+        mov  bp, sp
+        push si
+        mov  si, [bp+4]
+.next:  cmp  word [si], 0
+        je   .done
+        push word [si+8]            ; scale
+        push word [si+6]            ; colour
+        push word [si]              ; string
+        push word [si+4]            ; y
+        push word [si+2]            ; x
+        call DrawText
+        add  si, 10                 ; next entry
+        jmp  .next
+.done:  pop  si
+        pop  bp
+        ret  2
+
+; PrintNumber(x, y, low, high, digits, colour) - a 32-bit number in decimal,
+; with leading zeros up to "digits".  We divide by 10 again and again (high
+; word first, its remainder goes on into the low word) and PUSH each
+; remainder; POPping them gives the digits left to right.
+; Keeps: all registers (SI:DI = number, BX = 10, CX = digit count)
+PrintNumber:
+        push bp
+        mov  bp, sp
+        push ax
+        push bx
+        push cx
+        push dx
+        push si
+        push di
+        mov  di, [bp+8]
+        mov  si, [bp+10]
+        mov  bx, 10
+        xor  cx, cx
+.divide:
+        xor  dx, dx
+        mov  ax, si
+        div  bx
+        mov  si, ax
+        mov  ax, di
+        div  bx
+        mov  di, ax
+        push dx                     ; one digit
+        inc  cx
+        mov  ax, si
+        or   ax, di
+        jnz  .divide
+.pad:   cmp  cx, [bp+12]
+        jae  .print
+        push 0
+        inc  cx
+        jmp  .pad
+.print: mov  bx, [bp+4]
+.out:   pop  ax
+        add  ax, '0'
+        push 1
+        push word [bp+14]
+        push ax
+        push word [bp+6]
+        push bx
+        call DrawChar
+        add  bx, 8
+        loop .out
+        pop  di
+        pop  si
+        pop  dx
+        pop  cx
+        pop  bx
+        pop  ax
+        pop  bp
+        ret  12
+
+; DrawHUD - the top 16-pixel strip, drawn every frame (it does not scroll):
+; SCORE 6 digits, COINS x + 2 digits, WORLD 1-1, TIME 3 digits, LIVES x + n,
+; HP two hearts (Small: 1 full + 1 empty, Super: 2 full).
+; Keeps: all registers
+DrawHUD:
+        push ax
+        push 1
+        push C_WHITE
+        push str_hud                ; all the labels in one line
+        push 0
+        push 8
+        call DrawText
+        push C_WHITE                ; score
+        push 6
+        push word [score_hi]
+        push word [score_lo]
+        push 8
+        push 8
+        call PrintNumber
+        push 1                      ; coins
+        push C_WHITE
+        push str_x
+        push 8
+        push 72
+        call DrawText
+        push C_WHITE
+        push 2
+        push 0
+        push word [coins]
+        push 8
+        push 80
+        call PrintNumber
+        push 1                      ; world
+        push C_WHITE
+        push str_world_no
+        push 8
+        push 136
+        call DrawText
+        push C_WHITE                ; time
+        push 3
+        push 0
+        push word [time_left]
+        push 8
+        push 184
+        call PrintNumber
+        push 1                      ; lives
+        push C_WHITE
+        push str_x
+        push 8
+        push 224
+        call DrawText
+        push C_WHITE
+        push 1
+        push 0
+        push word [lives]
+        push 8
+        push 232
+        call PrintNumber
+        push 1                      ; hearts
+        push C_RED
+        push str_heart_full
+        push 8
+        push 280
+        call DrawText
+        mov  ax, str_heart_empty
+        cmp  byte [hp], 2
+        jb   .second
+        mov  ax, str_heart_full
+.second:
+        push 1
+        push C_RED
+        push ax
+        push 8
+        push 292
+        call DrawText
+        pop  ax
+        ret
+
+; ============================================================================
+;  MANUAL MODULE 14 - GAME STATES, SCREENS AND MENUS
+;  game_state holds the state number.  The main loop calls the handler of
+;  that state through the jump table state_table.  Each handler does one
+;  frame: read keys, update, draw into the buffer, copy it to the screen.
+; ============================================================================
+
+state_table:
+        dw StateTitle, StatePlaying, StatePaused, StateDying, StateLifeLost
+        dw StateWinSeq, StateLevelDone, StateGameOver, StateExit
+        dw StateColourTest
+
+; Fixed texts of each screen, drawn by DrawTextList.
+; Each line: string, x, y, colour, scale.  A 0 ends the list.
+title_texts:
+        dw str_title1, 28, 18, C_RED, 3
+        dw str_title2, 112, 46, C_GOLD, 2
+        dw str_course, 84, 140, C_WHITE, 1
+        dw str_team1, 76, 156, C_WHITE, 1
+        dw str_team2, 68, 168, C_WHITE, 1
+        dw str_team3, 80, 180, C_WHITE, 1
+        dw 0
+
+paused_texts:
+        dw str_paused, 112, 84, C_YELLOW, 2
+        dw 0
+
+lifelost_texts:
+        dw str_world_full, 88, 70, C_WHITE, 2
+        dw str_x, 152, 104, C_WHITE, 2
+        dw 0
+
+leveldone_texts:
+        dw str_level_done, 40, 28, C_YELLOW, 2
+        dw str_score, 40, 64, C_WHITE, 1
+        dw str_coins, 40, 80, C_WHITE, 1
+        dw str_time_left, 40, 96, C_WHITE, 1
+        dw str_time_bonus, 40, 112, C_WHITE, 1
+        dw str_x50, 168, 112, C_WHITE, 1
+        dw str_final_score, 40, 136, C_YELLOW, 1
+        dw str_press_enter, 116, 160, C_LGRAY, 1
+        dw 0
+
+gameover_texts:
+        dw str_game_over, 52, 50, C_RED, 3
+        dw str_final_score, 88, 100, C_WHITE, 1
+        dw str_press_enter, 116, 140, C_LGRAY, 1
+        dw 0
+
+; RunState - call the handler of the current state: CALL [state_table+2*n].
+RunState:
+        push bx
+        mov  bx, [game_state]
+        shl  bx, 1
+        call [state_table+bx]
+        pop  bx
+        ret
+
+; ChangeState(state) - go to another state, restart its timer and forget
+; old key presses (so one Enter is not used twice).
+ChangeState:
+        push bp
+        mov  bp, sp
+        push ax
+        mov  ax, [bp+4]
+        mov  [game_state], ax
+        mov  word [state_timer], 0
+        call ClearKeyHits
+        pop  ax
+        pop  bp
+        ret  2
+
+; DrawFlag - the flag on the left of the pole, at height flag_y.
+DrawFlag:
+        push ax
+        push FLAG_POLE_X-9
+        call WorldToScreen
+        push 0
+        push spr_flag
+        push word [flag_y]
+        push ax
+        call DrawSprite             ; DrawSprite cuts it if it is off screen
+        pop  ax
+        ret
+
+; DrawPlayfield - frame step 9: sky, map, flag, items, enemies, Mario, HUD.
+DrawPlayfield:
         call ClearFrameBuffer
         call DrawMap
+        call DrawFlag
         call DrawItems
         call DrawEnemies
         call DrawMario
+        call DrawHUD
+        ret
+
+; StateTitle - Up/Down move the highlight, Enter on START GAME starts a new
+; game, Enter on EXIT or Esc quits, C shows the colour test.
+StateTitle:
+        push ax
+        push bx
+        push SC_UP
+        call KeyHit
+        or   ax, ax
+        jz   .no_up
+        mov  word [menu_sel], 0
+.no_up: push SC_DOWN
+        call KeyHit
+        or   ax, ax
+        jz   .no_down
+        mov  word [menu_sel], 1
+.no_down:
+        mov  bx, ST_EXIT
+        push SC_ESC
+        call KeyHit
+        or   ax, ax
+        jnz  .change
+        mov  bx, ST_COLOURTEST
+        push SC_C
+        call KeyHit
+        or   ax, ax
+        jnz  .change
+        push SC_ENTER
+        call KeyHit
+        or   ax, ax
+        jz   .draw
+        mov  bx, ST_EXIT
+        cmp  word [menu_sel], 1
+        je   .change
+        call NewGame
+        mov  bx, ST_PLAYING
+.change:
+        push bx
+        call ChangeState
+        jmp  .done
+.draw:  push C_NAVY                 ; ---- draw the title screen ----
+        call ClearScreenColour
+        push C_GOLD
+        push 192
+        push 312
+        push 4
+        push 4
+        call DrawFrameBox
+        push title_texts
+        call DrawTextList           ; all the fixed texts
+        mov  ax, C_WHITE            ; START GAME (yellow when chosen)
+        cmp  word [menu_sel], 0
+        jne  .c1
+        mov  ax, C_YELLOW
+.c1:    push 1
+        push ax
+        push str_start
+        push 90
+        push 124
+        call DrawText
+        mov  ax, C_WHITE            ; EXIT
+        cmp  word [menu_sel], 1
+        jne  .c2
+        mov  ax, C_YELLOW
+.c2:    push 1
+        push ax
+        push str_exit
+        push 106
+        push 124
+        call DrawText
+        mov  bx, [menu_sel]         ; arrow at y = 90 + 16 * choice
+        shl  bx, 4
+        add  bx, 90
+        push 1
+        push C_YELLOW
+        push str_arrow
+        push bx
+        push 108
+        call DrawText
         call CopyFrameBuffer
+.done:  pop  bx
+        pop  ax
+        ret
+
+; StatePlaying - one frame in the order of Section 5.13:
+;  1 wait for the tick (main loop)   2 keys          3 Mario
+;  4 enemies and items               5 Mario against enemies, items, blocks
+;  6 clock and blinking timer        7 death or flag  8 camera
+;  9 draw                            10 copy to the screen
+; Esc -> title, P -> pause, F1 / F2 are the debug keys.
+StatePlaying:
+        push ax
+        push cx
+        push SC_ESC
+        call KeyHit
+        or   ax, ax
+        jz   .no_esc
+        push ST_TITLE
+        call ChangeState
+        jmp  .done
+.no_esc:
+        push SC_P
+        call KeyHit
+        or   ax, ax
+        jz   .no_pause
+        push ST_PAUSED
+        call ChangeState
+        jmp  .done
+.no_pause:
+        push SC_F1                  ; debug: time = 5 seconds
+        call KeyHit
+        or   ax, ax
+        jz   .no_f1
+        mov  word [time_left], 5
+.no_f1: push SC_F2                  ; debug: 99 more coins
+        call KeyHit
+        or   ax, ax
+        jz   .no_f2
+        mov  cx, 99
+.coin:  call AddCoin
+        loop .coin
+.no_f2: call ReadPlayerInput        ; 2
+        call UpdateMario            ; 3
+        call UpdateEnemies          ; 4
+        call UpdateItems
+        call ResolveMarioEnemies    ; 5
+        call ResolveMarioItems
+        call CollectMapCoins
+        call ProcessBlockHit
+        call UpdateClock            ; 6
+        cmp  word [invuln_timer], 0
+        je   .step7
+        dec  word [invuln_timer]
+.step7: call CheckDeathAndFlag      ; 7
+        call UpdateCamera           ; 8
+        call DrawPlayfield          ; 9
+        call CopyFrameBuffer        ; 10
         inc  word [frame_count]
+.done:  pop  cx
+        pop  ax
+        ret
+
+; StatePaused - the picture stays with "PAUSED" on it; nothing moves and
+; the clock is stopped.  P = continue, Esc = title.
+StatePaused:
+        push ax
+        push SC_P
+        call KeyHit
+        or   ax, ax
+        jz   .no_p
+        call ResumeClock            ; do not count the paused time
+        push ST_PLAYING
+        call ChangeState
+        jmp  .done
+.no_p:  push SC_ESC
+        call KeyHit
+        or   ax, ax
+        jz   .draw
+        push ST_TITLE
+        call ChangeState
+        jmp  .done
+.draw:  call DrawPlayfield
+        push C_NAVY
+        push 32
+        push 136
+        push 76
+        push 92
+        call FillRect
+        push C_GOLD
+        push 32
+        push 136
+        push 76
+        push 92
+        call DrawFrameBox
+        push paused_texts
+        call DrawTextList           ; all the fixed texts
+        call CopyFrameBuffer
 .done:  pop  ax
         ret
 
-test_ready db 0
+; StateDying / StateWinSeq - move the animation on, draw, copy.
+StateDying:
+        call UpdateDeath
+        call DrawPlayfield
+        call CopyFrameBuffer
+        ret
+StateWinSeq:
+        call UpdateWin
+        call DrawPlayfield
+        call CopyFrameBuffer
+        ret
 
+; StateLifeLost - "WORLD 1-1", a Mario picture and the lives left for about
+; 2 s, then the level starts again.
+StateLifeLost:
+        inc  word [state_timer]
+        cmp  word [state_timer], LIFELOST_TICKS
+        jb   .draw
+        call ResetLevel
+        push ST_PLAYING
+        call ChangeState
+        ret
+.draw:  push C_BLACK
+        call ClearScreenColour
+        push lifelost_texts
+        call DrawTextList           ; all the fixed texts
+        push 0
+        push spr_small_stand
+        push 104
+        push 128
+        call DrawSprite
+        push C_WHITE
+        push 1
+        push 0
+        push word [lives]
+        push 108
+        push 176
+        call PrintNumber
+        call CopyFrameBuffer
+        ret
+
+; StateLevelDone - score, coins, time left, time bonus and final score.
+; Enter goes back to the title.
+StateLevelDone:
+        push ax
+        push SC_ENTER
+        call KeyHit
+        or   ax, ax
+        jz   .draw
+        push ST_TITLE
+        call ChangeState
+        jmp  .done
+.draw:  push C_NAVY
+        call ClearScreenColour
+        push C_GOLD
+        push 168
+        push 288
+        push 16
+        push 16
+        call DrawFrameBox
+        push leveldone_texts
+        call DrawTextList           ; all the fixed texts
+        push C_WHITE
+        push 6
+        push word [score_before_hi]
+        push word [score_before_lo]
+        push 64
+        push 200
+        call PrintNumber
+        push C_WHITE
+        push 2
+        push 0
+        push word [coins]
+        push 80
+        push 200
+        call PrintNumber
+        push C_WHITE
+        push 3
+        push 0
+        push word [time_left]
+        push 96
+        push 200
+        call PrintNumber
+        push C_WHITE
+        push 3
+        push 0
+        push word [time_left]
+        push 112
+        push 136
+        call PrintNumber
+        push C_YELLOW
+        push 1
+        push 0
+        push word [time_bonus]
+        push 112
+        push 224
+        call PrintNumber
+        push C_YELLOW
+        push 6
+        push word [score_hi]
+        push word [score_lo]
+        push 136
+        push 200
+        call PrintNumber
+        call CopyFrameBuffer
+.done:  pop  ax
+        ret
+
+; StateGameOver - the final score; Enter goes back to the title.
+StateGameOver:
+        push ax
+        push SC_ENTER
+        call KeyHit
+        or   ax, ax
+        jz   .draw
+        push ST_TITLE
+        call ChangeState
+        jmp  .done
+.draw:  push C_BLACK
+        call ClearScreenColour
+        push C_RED
+        push 168
+        push 288
+        push 16
+        push 16
+        call DrawFrameBox
+        push gameover_texts
+        call DrawTextList           ; all the fixed texts
+        push C_YELLOW
+        push 6
+        push word [score_hi]
+        push word [score_lo]
+        push 100
+        push 184
+        call PrintNumber
+        call CopyFrameBuffer
+.done:  pop  ax
+        ret
+
+; StateExit - never runs: the main loop stops when it sees ST_EXIT.
+StateExit:
+        ret
+
+; StateColourTest - debug screen of Module 2; Enter or Esc = back.
+StateColourTest:
+        push ax
+        push cx
+        push SC_ESC
+        call KeyHit
+        mov  cx, ax
+        push SC_ENTER
+        call KeyHit
+        or   ax, cx                 ; Esc or Enter pressed?
+        jnz  .back
+        call DrawColourTest
+        call CopyFrameBuffer
+        jmp  .done
+.back:  push ST_TITLE
+        call ChangeState
+.done:  pop  cx
+        pop  ax
+        ret
+
+; ============================================================================
+;  MANUAL MODULE 15 - WIN, LOSE, RESTART AND CLEAN EXIT
+; ============================================================================
+
+; ResetLevel - after a lost life (and at a new game): map, enemies, items,
+; clock 300, camera 0, Small Mario at the start.  Score, coins and lives
+; are kept.
+ResetLevel:
+        call ResetMap
+        call ResetEnemies
+        call ResetItems
+        call StartClock
+        mov  word [camera_x], 0
+        call ResetMario
+        mov  byte [death_cause], DEATH_NONE
+        mov  byte [win_phase], 0
+        mov  word [flag_y], FLAG_START_Y
+        mov  word [block_hit_col], 0FFFFh
+        mov  word [frame_count], 0
+        ret
+
+; NewGame - score 0, coins 0, lives 3, then ResetLevel.
+NewGame:
+        mov  word [score_lo], 0
+        mov  word [score_hi], 0
+        mov  word [coins], 0
+        mov  word [lives], START_LIVES
+        mov  word [time_bonus], 0
+        call ResetLevel
+        ret
+
+; StartDeath(cause) - go to DYING (enemies, clock and keys stop, because
+; only DYING runs now), show the jump picture and give a small hop up,
+; except for a pit, where he just keeps falling.
+StartDeath:
+        push bp
+        mov  bp, sp
+        push ST_DYING
+        call ChangeState
+        mov  word [mario_vx], 0
+        mov  word [invuln_timer], 0
+        mov  byte [pose], POSE_JUMP
+        cmp  word [bp+4], DEATH_PIT
+        je   .done
+        mov  word [mario_vy], DEATH_HOP
+.done:  pop  bp
+        ret  2
+
+; UpdateDeath - the death animation: gravity with no collisions, so Mario
+; goes up and falls off the screen.  After about 1.5 s: lives - 1, then
+; LIFE LOST (lives left) or GAME OVER.   Keeps: all registers
+UpdateDeath:
+        push ax
+        mov  ax, [mario_vy]
+        add  ax, GRAVITY
+        cmp  ax, MAX_FALL
+        jle  .vy_ok
+        mov  ax, MAX_FALL
+.vy_ok: mov  [mario_vy], ax
+        push ax
+        push mario_world_y_fr
+        push mario_world_y
+        call ApplyVelocity
+        inc  word [state_timer]
+        cmp  word [state_timer], DEATH_TICKS
+        jb   .done
+        dec  word [lives]
+        mov  ax, ST_LIFELOST
+        cmp  word [lives], 0
+        jne  .go
+        mov  ax, ST_GAMEOVER
+.go:    push ax
+        call ChangeState
+.done:  pop  ax
+        ret
+
+; StartWin - Mario touched the pole: points for the row of his feet
+; (rows 2-3 = 5000, 4 = 2000, 5 = 800, 6-7 = 400, 8 = 100), then the WIN
+; SEQUENCE starts (clock and keys stop).   Keeps: all registers
+StartWin:
+        push bx
+        mov  bx, [mario_world_y]
+        add  bx, [mario_height]
+        dec  bx                     ; BX = his lowest pixel row
+        cmp  bx, 0
+        jge  .row
+        xor  bx, bx
+.row:   shr  bx, 4                  ; map row
+        cmp  bx, FLAG_BOTTOM_ROW
+        jbe  .row_ok
+        mov  bx, FLAG_BOTTOM_ROW
+.row_ok:
+        shl  bx, 1
+        push word [flag_row_points+bx]
+        call AddScore
+        push ST_WINSEQ
+        call ChangeState
+        mov  byte [win_phase], 0
+        mov  word [mario_vx], 0
+        mov  word [mario_vy], 0
+        mov  word [invuln_timer], 0
+        mov  byte [facing], FACE_RIGHT
+        mov  byte [pose], POSE_JUMP
+        mov  word [mario_world_x], FLAG_POLE_X-9   ; hold on to the pole
+        pop  bx
+        ret
+
+; UpdateWin - phase 0: Mario and the flag slide down the pole (about 1 s).
+; Phase 1: Mario walks to the castle door and goes in (about 1 s).  Then
+; the time left x 50 is added and LEVEL COMPLETE is shown.
+; Keeps: all registers
+UpdateWin:
+        push ax
+        push bx
+        push dx
+        inc  word [state_timer]
+        cmp  byte [win_phase], 0
+        jne  .walk
+        mov  bx, GROUND_TOP_Y       ; ---- slide ----
+        sub  bx, [mario_height]     ; BX = y with his feet on the ground
+        mov  ax, [mario_world_y]
+        add  ax, 4
+        cmp  ax, bx
+        jle  .y_ok
+        mov  ax, bx
+.y_ok:  mov  [mario_world_y], ax
+        cmp  word [flag_y], FLAG_END_Y
+        jae  .flag_down
+        add  word [flag_y], 4
+.flag_down:
+        cmp  word [state_timer], SLIDE_TICKS
+        jb   .done
+        mov  byte [win_phase], 1    ; hop to the right side of the pole
+        mov  word [state_timer], 0
+        mov  word [mario_world_x], FLAG_POLE_X+TILE_SIZE
+        mov  [mario_world_y], bx
+        jmp  .done
+.walk:  cmp  byte [mario_hidden], 0 ; ---- walk to the door ----
+        jne  .walked
+        add  word [mario_world_x], 2
+        inc  byte [walk_anim]       ; legs move while he walks
+        mov  byte [pose], POSE_RUN
+        test byte [walk_anim], 4
+        jz   .at_door
+        mov  byte [pose], POSE_RUN2
+.at_door:
+        cmp  word [mario_world_x], CASTLE_DOOR_X
+        jl   .walked
+        mov  byte [mario_hidden], 1 ; he is inside
+.walked:
+        cmp  word [state_timer], WALK_TICKS
+        jb   .done
+        mov  ax, [score_lo]         ; remember the score before the bonus
+        mov  [score_before_lo], ax
+        mov  ax, [score_hi]
+        mov  [score_before_hi], ax
+        mov  ax, [time_left]
+        mov  bx, 50
+        mul  bx                     ; AX = time left * 50 (max 15000)
+        mov  [time_bonus], ax
+        push ax
+        call AddScore
+        push ST_LEVELDONE
+        call ChangeState
+.done:  pop  dx
+        pop  bx
+        pop  ax
+        ret
+
+; CheckDeathAndFlag - frame step 7: hurt to death by an enemy, fell in a
+; pit, clock at 0, or touched the flag pole?   Keeps: all registers
+CheckDeathAndFlag:
+        push ax
+        mov  ax, DEATH_ENEMY
+        cmp  byte [death_cause], DEATH_NONE
+        jne  .die
+        mov  ax, DEATH_TIME
+        cmp  word [time_left], 0
+        je   .die
+        call CheckPit
+        or   ax, ax
+        mov  ax, DEATH_PIT
+        jnz  .die
+        call CheckFlagPole
+        or   ax, ax
+        jz   .done
+        call StartWin
+        jmp  .done
+.die:   push ax
+        call StartDeath
+.done:  pop  ax
+        ret
+
+; ShutdownProgram - the only way out: timer and keyboard handlers back,
+; frame buffer freed, text mode, exit to DOS (INT 21h AH=4Ch).
 ShutdownProgram:
         call RemoveTimer
         call RemoveKeyboard
@@ -3357,14 +4306,4 @@ ShutdownProgram:
         mov  ax, 4C00h
         int  21h
 
-; ============================================================================
-;  EMPTY STUBS  -  these procedures are written in a later module.
-;  They only let this version assemble and run; each one is replaced
-;  by the real code in the module shown next to it.
-; ============================================================================
-AddScore:
-        ret  2                      ; real one in module 8
-ChangeState:
-        ret  2                      ; real one in module 8
-DrawText:
-        ret  10                     ; real one in module 8
+program_end:
