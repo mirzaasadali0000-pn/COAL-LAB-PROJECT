@@ -3,8 +3,8 @@
 ;  Team : 25F-3044 Abdul Rehman, 25F-3085 Mirza Asad Ali, 25F-3047 Umair Bilal
 ;  Build: nasm -f bin mario.asm -o MARIO.COM   (or BUILD.BAT)
 ;
-;  VERSION 2 OF 8  -  modules 1 to 2 are done.
-;  New in this version: Module 2 - Video and Level Map.
+;  VERSION 3 OF 8  -  modules 1 to 3 are done.
+;  New in this version: Module 3 - Sprites.
 ;  Procedures of later modules are empty stubs at the end of the file,
 ;  and a small test section shows what this module can do.
 ;
@@ -828,15 +828,601 @@ DrawMap:
         pop  ax
         ret
 
+; ############################################################################
+;  MODULE 3 OF 8: SPRITES
+;  Covers manual modules 4 (Sprites).
+; ############################################################################
+
 ; ============================================================================
-;  TEST CODE FOR MODULE 2 ONLY  (it is removed in module 3)
-;  Shows the colour test screen of Module 2 (a square of every
-;  game colour and a dotted line made with PutPixel), waits for a
-;  key and goes back to DOS.
+;  MANUAL MODULE 4 - SPRITES
+; ============================================================================
+
+; DrawSprite(x, y, picture, flags) - draw a 16-wide picture at screen (x,y).
+; Colour 0 is see-through.  flags: SPR_MIRROR, SPR_TALL, SPR_BLINK,
+; SPR_OPAQUE.  Only the part inside the screen is drawn:
+;   columns c0 = max(0,-x) .. c1 = min(16, 320-x)
+;   rows    r0 = max(0,-y) .. r1 = min(height, 192-y)
+; so we never write outside the frame buffer.
+; Locals: [bp-2] c0, [bp-4] c1, [bp-6] r0, [bp-8] r1, [bp-10] height
+; Keeps: all registers
+DrawSprite:
+        push bp
+        mov  bp, sp
+        sub  sp, 10
+        push ax
+        push bx
+        push cx
+        push dx
+        push si
+        push di
+        push es
+        test word [bp+10], SPR_BLINK
+        jz   .no_blink
+        test word [frame_count], 1  ; blinking: skip odd frames
+        jz   .no_blink
+        jmp  .done
+.no_blink:
+        mov  word [bp-10], 16       ; height
+        test word [bp+10], SPR_TALL
+        jz   .h_ok
+        mov  word [bp-10], 32
+.h_ok:  mov  ax, [bp+4]             ; c0 = max(0, -x)
+        neg  ax
+        cmp  ax, 0
+        jge  .c0
+        xor  ax, ax
+.c0:    mov  [bp-2], ax
+        mov  ax, SCREEN_W           ; c1 = min(16, 320 - x)
+        sub  ax, [bp+4]
+        cmp  ax, 16
+        jle  .c1
+        mov  ax, 16
+.c1:    mov  [bp-4], ax
+        cmp  ax, [bp-2]
+        jg   .see_x
+        jmp  .done                  ; nothing visible
+.see_x: mov  ax, [bp+6]             ; r0 = max(0, -y)
+        neg  ax
+        cmp  ax, 0
+        jge  .r0
+        xor  ax, ax
+.r0:    mov  [bp-6], ax
+        mov  ax, PLAY_H             ; r1 = min(height, 192 - y)
+        sub  ax, [bp+6]
+        cmp  ax, [bp-10]
+        jle  .r1
+        mov  ax, [bp-10]
+.r1:    mov  [bp-8], ax
+        cmp  ax, [bp-6]
+        jg   .see_y
+        jmp  .done
+.see_y: mov  ax, [bp+6]             ; DI = (y + r0)*320 + x + c0
+        add  ax, [bp-6]
+        mov  di, ax
+        shl  di, 8
+        shl  ax, 6
+        add  di, ax
+        add  di, [bp+4]
+        add  di, [bp-2]
+        mov  bx, [bp-6]             ; BX = start of picture row r0
+        shl  bx, 4
+        add  bx, [bp+8]
+        mov  es, [fb_seg]
+        mov  dx, [bp-8]
+        sub  dx, [bp-6]             ; DX = rows to draw
+.row:   mov  cx, [bp-4]
+        sub  cx, [bp-2]             ; CX = pixels in a row
+        push di
+        test word [bp+10], SPR_MIRROR
+        jnz  .mirror
+        mov  si, bx
+        add  si, [bp-2]
+        test word [bp+10], SPR_OPAQUE
+        jz   .npix
+        cld                         ; solid tile: copy the whole row at once
+        rep  movsb
+        jmp  .row_end
+.npix:  mov  al, [si]               ; normal: left to right
+        inc  si
+        or   al, al
+        jz   .nskip                 ; colour 0 = see-through
+        mov  [es:di], al
+.nskip: inc  di
+        loop .npix
+        jmp  .row_end
+.mirror:
+        mov  si, bx                 ; mirrored: read the row right to left
+        add  si, 15
+        sub  si, [bp-2]
+.mpix:  mov  al, [si]
+        dec  si
+        or   al, al
+        jz   .mskip
+        mov  [es:di], al
+.mskip: inc  di
+        loop .mpix
+.row_end:
+        pop  di
+        add  di, SCREEN_W           ; next screen row
+        add  bx, 16                 ; next picture row
+        dec  dx
+        jnz  .row
+.done:  pop  es
+        pop  di
+        pop  si
+        pop  dx
+        pop  cx
+        pop  bx
+        pop  ax
+        mov  sp, bp
+        pop  bp
+        ret  8
+
+; Our own pictures: 16 numbers per row (one palette colour per pixel, 0 =
+; see-through).  The comment shows the row with one letter per colour:
+; K black, W white, R red, N brown, S skin, B blue, O brick, M mortar,
+; Y/D "?" yellow/dark, G/H/L greens, A gray, C gold, T tan, Z dark gray,
+; E yellow, X dark brown, Q orange, I light gray.  "times n" repeats a row.
+; Small Mario standing (16x16, faces right)
+spr_small_stand:
+        db  0, 0, 0, 0, 4, 4, 4, 4, 4, 4, 0, 0, 0, 0, 0, 0   ; ....RRRRRR......
+        db  0, 0, 0, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 0, 0, 0   ; ...RRRRRRRRRR...
+        db  0, 0, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 0, 0   ; ..RRRRRRRRRRRR..
+        db  0, 0, 0, 0, 5, 6, 6, 6, 3, 2, 6, 6, 0, 0, 0, 0   ; ....NSSSWKSS....
+        db  0, 0, 0, 5, 6, 6, 6, 6, 3, 2, 6, 6, 6, 0, 0, 0   ; ...NSSSSWKSSS...
+        db  0, 0, 0, 5, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 0, 0   ; ...NSSSSSSSSSS..
+        db  0, 0, 0, 0, 6, 6, 6, 2, 2, 2, 2, 6, 0, 0, 0, 0   ; ....SSSKKKKS....
+        db  0, 0, 0, 0, 0, 6, 6, 6, 6, 6, 6, 0, 0, 0, 0, 0   ; .....SSSSSS.....
+        db  0, 0, 0, 0, 4, 7, 4, 4, 4, 4, 7, 4, 0, 0, 0, 0   ; ....RBRRRRBR....
+        db  0, 0, 0, 4, 4, 7, 4, 4, 4, 4, 7, 4, 4, 0, 0, 0   ; ...RRBRRRRBRR...
+        db  0, 0, 6, 6, 7, 7, 7,19,19, 7, 7, 7, 6, 6, 0, 0   ; ..SSBBBEEBBBSS..
+        db  0, 0, 6, 6, 7, 7, 7, 7, 7, 7, 7, 7, 6, 6, 0, 0   ; ..SSBBBBBBBBSS..
+        db  0, 0, 0, 0, 7, 7, 7, 7, 7, 7, 7, 7, 0, 0, 0, 0   ; ....BBBBBBBB....
+        db  0, 0, 0, 0, 7, 7, 7, 0, 0, 7, 7, 7, 0, 0, 0, 0   ; ....BBB..BBB....
+        db  0, 0, 0, 2, 2, 2, 2, 0, 0, 2, 2, 2, 2, 0, 0, 0   ; ...KKKK..KKKK...
+        db  0, 0, 2, 2, 2, 2, 2, 0, 0, 2, 2, 2, 2, 2, 0, 0   ; ..KKKKK..KKKKK..
+
+; Small Mario walking, frame 1 (legs apart)
+spr_small_run:
+        db  0, 0, 0, 0, 4, 4, 4, 4, 4, 4, 0, 0, 0, 0, 0, 0   ; ....RRRRRR......
+        db  0, 0, 0, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 0, 0, 0   ; ...RRRRRRRRRR...
+        db  0, 0, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 0, 0   ; ..RRRRRRRRRRRR..
+        db  0, 0, 0, 0, 5, 6, 6, 6, 3, 2, 6, 6, 0, 0, 0, 0   ; ....NSSSWKSS....
+        db  0, 0, 0, 5, 6, 6, 6, 6, 3, 2, 6, 6, 6, 0, 0, 0   ; ...NSSSSWKSSS...
+        db  0, 0, 0, 5, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 0, 0   ; ...NSSSSSSSSSS..
+        db  0, 0, 0, 0, 6, 6, 6, 2, 2, 2, 2, 6, 0, 0, 0, 0   ; ....SSSKKKKS....
+        db  0, 0, 0, 0, 0, 6, 6, 6, 6, 6, 6, 0, 0, 0, 0, 0   ; .....SSSSSS.....
+        db  0, 0, 0, 4, 4, 4, 7, 4, 4, 7, 4, 4, 0, 0, 0, 0   ; ...RRRBRRBRR....
+        db  0, 6, 6, 4, 4, 4, 7, 4, 4, 7, 4, 4, 4, 6, 6, 0   ; .SSRRRBRRBRRRSS.
+        db  0, 6, 6, 0, 7, 7, 7,19,19, 7, 7, 7, 0, 6, 6, 0   ; .SS.BBBEEBBB.SS.
+        db  0, 0, 0, 0, 7, 7, 7, 7, 7, 7, 7, 7, 7, 0, 0, 0   ; ....BBBBBBBBB...
+        db  0, 0, 0, 7, 7, 7, 7, 0, 0, 0, 7, 7, 7, 7, 0, 0   ; ...BBBB...BBBB..
+        db  0, 0, 7, 7, 7, 0, 0, 0, 0, 0, 0, 7, 7, 7, 0, 0   ; ..BBB......BBB..
+        db  0, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 0   ; .KKKK.......KKK.
+        db  0, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 2   ; .KKK........KKKK
+
+; Small Mario walking, frame 2 (legs together)
+spr_small_run2:
+        db  0, 0, 0, 0, 4, 4, 4, 4, 4, 4, 0, 0, 0, 0, 0, 0   ; ....RRRRRR......
+        db  0, 0, 0, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 0, 0, 0   ; ...RRRRRRRRRR...
+        db  0, 0, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 0, 0   ; ..RRRRRRRRRRRR..
+        db  0, 0, 0, 0, 5, 6, 6, 6, 3, 2, 6, 6, 0, 0, 0, 0   ; ....NSSSWKSS....
+        db  0, 0, 0, 5, 6, 6, 6, 6, 3, 2, 6, 6, 6, 0, 0, 0   ; ...NSSSSWKSSS...
+        db  0, 0, 0, 5, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 0, 0   ; ...NSSSSSSSSSS..
+        db  0, 0, 0, 0, 6, 6, 6, 2, 2, 2, 2, 6, 0, 0, 0, 0   ; ....SSSKKKKS....
+        db  0, 0, 0, 0, 0, 6, 6, 6, 6, 6, 6, 0, 0, 0, 0, 0   ; .....SSSSSS.....
+        db  0, 0, 0, 0, 4, 7, 4, 4, 4, 4, 7, 4, 0, 0, 0, 0   ; ....RBRRRRBR....
+        db  0, 0, 0, 4, 4, 7, 4, 4, 4, 4, 7, 4, 4, 0, 0, 0   ; ...RRBRRRRBRR...
+        db  0, 0, 0, 6, 7, 7, 7,19,19, 7, 7, 7, 6, 0, 0, 0   ; ...SBBBEEBBBS...
+        db  0, 0, 0, 6, 7, 7, 7, 7, 7, 7, 7, 7, 6, 0, 0, 0   ; ...SBBBBBBBBS...
+        db  0, 0, 0, 0, 0, 7, 7, 7, 7, 7, 7, 0, 0, 0, 0, 0   ; .....BBBBBB.....
+        db  0, 0, 0, 0, 0, 0, 7, 7, 7, 7, 0, 0, 0, 0, 0, 0   ; ......BBBB......
+        db  0, 0, 0, 0, 0, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0   ; .....KKKKK......
+        db  0, 0, 0, 0, 0, 2, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0   ; .....KKKKKK.....
+
+; Small Mario jumping
+spr_small_jump:
+        db  0, 0, 0, 0, 4, 4, 4, 4, 4, 4, 0, 0, 0, 6, 6, 0   ; ....RRRRRR...SS.
+        db  0, 0, 0, 4, 4, 4, 4, 4, 4, 4, 4, 4, 0, 6, 6, 0   ; ...RRRRRRRRR.SS.
+        db  0, 0, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 6, 0   ; ..RRRRRRRRRRRRS.
+        db  0, 0, 0, 0, 5, 6, 6, 6, 3, 2, 6, 6, 0, 4, 0, 0   ; ....NSSSWKSS.R..
+        db  0, 0, 0, 5, 6, 6, 6, 6, 3, 2, 6, 6, 6, 4, 0, 0   ; ...NSSSSWKSSSR..
+        db  0, 0, 0, 5, 6, 6, 6, 6, 6, 6, 6, 6, 6, 4, 0, 0   ; ...NSSSSSSSSSR..
+        db  0, 0, 0, 0, 6, 6, 6, 2, 2, 2, 2, 6, 4, 0, 0, 0   ; ....SSSKKKKSR...
+        db  0, 0, 4, 4, 4, 6, 6, 6, 6, 6, 6, 4, 4, 0, 0, 0   ; ..RRRSSSSSSRR...
+        db  0, 4, 4, 4, 4, 7, 4, 4, 4, 4, 7, 4, 0, 0, 0, 0   ; .RRRRBRRRRBR....
+        db  6, 6, 4, 4, 4, 7, 4, 4, 4, 4, 7, 4, 0, 0, 0, 0   ; SSRRRBRRRRBR....
+        db  6, 6, 0, 7, 7, 7, 7,19,19, 7, 7, 7, 0, 0, 0, 0   ; SS.BBBBEEBBB....
+        db  0, 0, 0, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 0, 2, 2   ; ...BBBBBBBBBB.KK
+        db  0, 0, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 2, 2   ; ..BBBBBBBBBBBBKK
+        db  0, 2, 7, 7, 7, 7, 7, 0, 0, 0, 0, 7, 7, 7, 2, 0   ; .KBBBBB....BBBK.
+        db  0, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0   ; .KKKK...........
+        db  0, 0, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0   ; ..KKK...........
+
+; Super Mario standing (16x32)
+spr_super_stand:
+        db  0, 0, 0, 0, 4, 4, 4, 4, 4, 4, 0, 0, 0, 0, 0, 0   ; ....RRRRRR......
+        db  0, 0, 0, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 0, 0, 0   ; ...RRRRRRRRRR...
+        db  0, 0, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 0, 0   ; ..RRRRRRRRRRRR..
+        db  0, 0, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 0   ; ..RRRRRRRRRRRRR.
+        db  0, 0, 0, 0, 5, 5, 6, 6, 6, 3, 2, 6, 0, 0, 0, 0   ; ....NNSSSWKS....
+        db  0, 0, 0, 5, 6, 5, 6, 6, 6, 3, 2, 6, 6, 0, 0, 0   ; ...NSNSSSWKSS...
+        db  0, 0, 0, 5, 6, 5, 6, 6, 6, 6, 6, 6, 6, 6, 0, 0   ; ...NSNSSSSSSSS..
+        db  0, 0, 0, 5, 5, 6, 6, 6, 6, 6, 6, 6, 6, 6, 0, 0   ; ...NNSSSSSSSSS..
+        db  0, 0, 0, 0, 6, 6, 6, 2, 2, 2, 2, 2, 6, 0, 0, 0   ; ....SSSKKKKKS...
+        db  0, 0, 0, 0, 0, 6, 6, 6, 6, 6, 6, 6, 6, 0, 0, 0   ; .....SSSSSSSS...
+        db  0, 0, 0, 0, 0, 0, 6, 6, 6, 6, 0, 0, 0, 0, 0, 0   ; ......SSSS......
+        db  0, 0, 0, 0, 4, 4, 4, 7, 4, 4, 7, 4, 4, 0, 0, 0   ; ....RRRBRRBRR...
+        db  0, 0, 0, 4, 4, 4, 4, 7, 4, 4, 7, 4, 4, 4, 0, 0   ; ...RRRRBRRBRRR..
+        db  0, 0, 4, 4, 4, 4, 4, 7, 4, 4, 7, 4, 4, 4, 4, 0   ; ..RRRRRBRRBRRRR.
+        db  0, 0, 4, 4, 4, 4, 4, 7, 7, 7, 7, 4, 4, 4, 4, 0   ; ..RRRRRBBBBRRRR.
+        db  0, 6, 6, 4, 4, 4, 7, 7, 7, 7, 7, 7, 4, 4, 6, 6   ; .SSRRRBBBBBBRRSS
+        db  0, 6, 6, 6, 4, 7, 7,19, 7, 7,19, 7, 7, 6, 6, 6   ; .SSSRBBEBBEBBSSS
+        db  0, 6, 6, 6, 0, 7, 7, 7, 7, 7, 7, 7, 7, 0, 6, 6   ; .SSS.BBBBBBBB.SS
+        db  0, 0, 6, 0, 0, 7, 7, 7, 7, 7, 7, 7, 7, 0, 0, 0   ; ..S..BBBBBBBB...
+        times 3 db  0, 0, 0, 0, 0, 7, 7, 7, 7, 7, 7, 7, 7, 0, 0, 0   ; .....BBBBBBBB...
+        db  0, 0, 0, 0, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 0, 0   ; ....BBBBBBBBBB..
+        times 2 db  0, 0, 0, 0, 7, 7, 7, 7, 0, 0, 7, 7, 7, 7, 0, 0   ; ....BBBB..BBBB..
+        times 3 db  0, 0, 0, 0, 7, 7, 7, 0, 0, 0, 0, 7, 7, 7, 0, 0   ; ....BBB....BBB..
+        db  0, 0, 0, 2, 2, 2, 2, 0, 0, 0, 0, 2, 2, 2, 2, 0   ; ...KKKK....KKKK.
+        times 2 db  0, 0, 2, 2, 2, 2, 2, 0, 0, 0, 0, 2, 2, 2, 2, 2   ; ..KKKKK....KKKKK
+        db  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0   ; ................
+
+; Super Mario walking, frame 1
+spr_super_run:
+        db  0, 0, 0, 0, 4, 4, 4, 4, 4, 4, 0, 0, 0, 0, 0, 0   ; ....RRRRRR......
+        db  0, 0, 0, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 0, 0, 0   ; ...RRRRRRRRRR...
+        db  0, 0, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 0, 0   ; ..RRRRRRRRRRRR..
+        db  0, 0, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 0   ; ..RRRRRRRRRRRRR.
+        db  0, 0, 0, 0, 5, 5, 6, 6, 6, 3, 2, 6, 0, 0, 0, 0   ; ....NNSSSWKS....
+        db  0, 0, 0, 5, 6, 5, 6, 6, 6, 3, 2, 6, 6, 0, 0, 0   ; ...NSNSSSWKSS...
+        db  0, 0, 0, 5, 6, 5, 6, 6, 6, 6, 6, 6, 6, 6, 0, 0   ; ...NSNSSSSSSSS..
+        db  0, 0, 0, 5, 5, 6, 6, 6, 6, 6, 6, 6, 6, 6, 0, 0   ; ...NNSSSSSSSSS..
+        db  0, 0, 0, 0, 6, 6, 6, 2, 2, 2, 2, 2, 6, 0, 0, 0   ; ....SSSKKKKKS...
+        db  0, 0, 0, 0, 0, 6, 6, 6, 6, 6, 6, 6, 6, 0, 0, 0   ; .....SSSSSSSS...
+        db  0, 0, 0, 0, 0, 0, 6, 6, 6, 6, 0, 0, 0, 0, 0, 0   ; ......SSSS......
+        db  0, 0, 0, 0, 4, 4, 4, 7, 4, 4, 7, 4, 4, 0, 0, 0   ; ....RRRBRRBRR...
+        db  0, 0, 4, 4, 4, 4, 4, 7, 4, 4, 7, 4, 4, 4, 0, 0   ; ..RRRRRBRRBRRR..
+        db  0, 4, 4, 4, 4, 4, 4, 7, 4, 4, 7, 4, 4, 4, 4, 0   ; .RRRRRRBRRBRRRR.
+        db  6, 6, 4, 4, 4, 4, 4, 7, 7, 7, 7, 4, 4, 4, 6, 6   ; SSRRRRRBBBBRRRSS
+        db  6, 6, 0, 0, 4, 4, 7, 7, 7, 7, 7, 7, 4, 0, 6, 6   ; SS..RRBBBBBBR.SS
+        db  0, 0, 0, 0, 4, 7, 7,19, 7, 7,19, 7, 7, 0, 0, 0   ; ....RBBEBBEBB...
+        times 2 db  0, 0, 0, 0, 0, 7, 7, 7, 7, 7, 7, 7, 7, 0, 0, 0   ; .....BBBBBBBB...
+        db  0, 0, 0, 0, 0, 7, 7, 7, 7, 7, 7, 7, 7, 7, 0, 0   ; .....BBBBBBBBB..
+        db  0, 0, 0, 0, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 0, 0   ; ....BBBBBBBBBB..
+        db  0, 0, 0, 7, 7, 7, 7, 7, 0, 0, 7, 7, 7, 7, 7, 0   ; ...BBBBB..BBBBB.
+        db  0, 0, 0, 7, 7, 7, 7, 0, 0, 0, 0, 7, 7, 7, 7, 0   ; ...BBBB....BBBB.
+        db  0, 0, 7, 7, 7, 7, 0, 0, 0, 0, 0, 0, 7, 7, 7, 0   ; ..BBBB......BBB.
+        db  0, 0, 7, 7, 7, 0, 0, 0, 0, 0, 0, 0, 7, 7, 7, 0   ; ..BBB.......BBB.
+        times 2 db  0, 7, 7, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7, 7, 0   ; .BBB.........BB.
+        db  2, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 2   ; KKKK........KKKK
+        db  2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 2   ; KKK.........KKKK
+        db  2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2   ; KKK..........KKK
+        times 2 db  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0   ; ................
+
+; Super Mario walking, frame 2
+spr_super_run2:
+        db  0, 0, 0, 0, 4, 4, 4, 4, 4, 4, 0, 0, 0, 0, 0, 0   ; ....RRRRRR......
+        db  0, 0, 0, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 0, 0, 0   ; ...RRRRRRRRRR...
+        db  0, 0, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 0, 0   ; ..RRRRRRRRRRRR..
+        db  0, 0, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 0   ; ..RRRRRRRRRRRRR.
+        db  0, 0, 0, 0, 5, 5, 6, 6, 6, 3, 2, 6, 0, 0, 0, 0   ; ....NNSSSWKS....
+        db  0, 0, 0, 5, 6, 5, 6, 6, 6, 3, 2, 6, 6, 0, 0, 0   ; ...NSNSSSWKSS...
+        db  0, 0, 0, 5, 6, 5, 6, 6, 6, 6, 6, 6, 6, 6, 0, 0   ; ...NSNSSSSSSSS..
+        db  0, 0, 0, 5, 5, 6, 6, 6, 6, 6, 6, 6, 6, 6, 0, 0   ; ...NNSSSSSSSSS..
+        db  0, 0, 0, 0, 6, 6, 6, 2, 2, 2, 2, 2, 6, 0, 0, 0   ; ....SSSKKKKKS...
+        db  0, 0, 0, 0, 0, 6, 6, 6, 6, 6, 6, 6, 6, 0, 0, 0   ; .....SSSSSSSS...
+        db  0, 0, 0, 0, 0, 0, 6, 6, 6, 6, 0, 0, 0, 0, 0, 0   ; ......SSSS......
+        db  0, 0, 0, 0, 4, 4, 4, 7, 4, 4, 7, 4, 4, 0, 0, 0   ; ....RRRBRRBRR...
+        db  0, 0, 0, 4, 4, 4, 4, 7, 4, 4, 7, 4, 4, 4, 0, 0   ; ...RRRRBRRBRRR..
+        db  0, 0, 4, 4, 4, 4, 4, 7, 4, 4, 7, 4, 4, 4, 4, 0   ; ..RRRRRBRRBRRRR.
+        db  0, 0, 4, 4, 4, 4, 4, 7, 7, 7, 7, 4, 4, 4, 4, 0   ; ..RRRRRBBBBRRRR.
+        db  0, 6, 6, 4, 4, 4, 7, 7, 7, 7, 7, 7, 4, 4, 6, 6   ; .SSRRRBBBBBBRRSS
+        db  0, 6, 6, 6, 4, 7, 7,19, 7, 7,19, 7, 7, 6, 6, 6   ; .SSSRBBEBBEBBSSS
+        db  0, 6, 6, 6, 0, 7, 7, 7, 7, 7, 7, 7, 7, 0, 6, 6   ; .SSS.BBBBBBBB.SS
+        db  0, 0, 6, 0, 0, 7, 7, 7, 7, 7, 7, 7, 7, 0, 0, 0   ; ..S..BBBBBBBB...
+        times 3 db  0, 0, 0, 0, 0, 7, 7, 7, 7, 7, 7, 7, 7, 0, 0, 0   ; .....BBBBBBBB...
+        times 2 db  0, 0, 0, 0, 0, 7, 7, 7, 7, 7, 7, 7, 0, 0, 0, 0   ; .....BBBBBBB....
+        times 4 db  0, 0, 0, 0, 0, 0, 7, 7, 7, 7, 7, 0, 0, 0, 0, 0   ; ......BBBBB.....
+        db  0, 0, 0, 0, 0, 2, 2, 2, 2, 2, 2, 0, 0, 0, 0, 0   ; .....KKKKKK.....
+        db  0, 0, 0, 0, 0, 2, 2, 2, 2, 2, 2, 2, 0, 0, 0, 0   ; .....KKKKKKK....
+        db  0, 0, 0, 0, 2, 2, 2, 2, 2, 2, 2, 2, 0, 0, 0, 0   ; ....KKKKKKKK....
+        db  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0   ; ................
+
+; Super Mario jumping
+spr_super_jump:
+        db  0, 0, 0, 0, 4, 4, 4, 4, 4, 4, 0, 0, 0, 6, 6, 0   ; ....RRRRRR...SS.
+        db  0, 0, 0, 4, 4, 4, 4, 4, 4, 4, 4, 4, 0, 6, 6, 0   ; ...RRRRRRRRR.SS.
+        db  0, 0, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 6, 6, 0   ; ..RRRRRRRRRRRSS.
+        db  0, 0, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 6, 0   ; ..RRRRRRRRRRRRS.
+        db  0, 0, 0, 0, 5, 5, 6, 6, 6, 3, 2, 6, 0, 4, 0, 0   ; ....NNSSSWKS.R..
+        db  0, 0, 0, 5, 6, 5, 6, 6, 6, 3, 2, 6, 6, 4, 0, 0   ; ...NSNSSSWKSSR..
+        db  0, 0, 0, 5, 6, 5, 6, 6, 6, 6, 6, 6, 6, 4, 0, 0   ; ...NSNSSSSSSSR..
+        db  0, 0, 0, 5, 5, 6, 6, 6, 6, 6, 6, 6, 6, 4, 0, 0   ; ...NNSSSSSSSSR..
+        db  0, 0, 0, 0, 6, 6, 6, 2, 2, 2, 2, 2, 6, 4, 0, 0   ; ....SSSKKKKKSR..
+        db  0, 0, 0, 0, 0, 6, 6, 6, 6, 6, 6, 6, 6, 4, 0, 0   ; .....SSSSSSSSR..
+        db  0, 0, 0, 0, 0, 0, 6, 6, 6, 6, 4, 4, 4, 0, 0, 0   ; ......SSSSRRR...
+        db  0, 0, 0, 4, 4, 4, 4, 7, 4, 4, 7, 4, 4, 0, 0, 0   ; ...RRRRBRRBRR...
+        db  0, 0, 4, 4, 4, 4, 4, 7, 4, 4, 7, 4, 4, 0, 0, 0   ; ..RRRRRBRRBRR...
+        db  0, 4, 4, 4, 4, 4, 4, 7, 4, 4, 7, 4, 4, 0, 0, 0   ; .RRRRRRBRRBRR...
+        db  6, 6, 4, 4, 4, 4, 4, 7, 7, 7, 7, 4, 4, 0, 0, 0   ; SSRRRRRBBBBRR...
+        db  6, 6, 0, 0, 4, 7, 7, 7, 7, 7, 7, 7, 7, 0, 0, 0   ; SS..RBBBBBBBB...
+        db  0, 0, 0, 0, 0, 7, 7,19, 7, 7,19, 7, 7, 0, 0, 0   ; .....BBEBBEBB...
+        db  0, 0, 0, 0, 0, 7, 7, 7, 7, 7, 7, 7, 7, 0, 0, 0   ; .....BBBBBBBB...
+        db  0, 0, 0, 0, 0, 7, 7, 7, 7, 7, 7, 7, 7, 7, 0, 0   ; .....BBBBBBBBB..
+        db  0, 0, 0, 0, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 0   ; ....BBBBBBBBBBB.
+        db  0, 0, 0, 7, 7, 7, 7, 7, 7, 0, 7, 7, 7, 7, 7, 7   ; ...BBBBBB.BBBBBB
+        db  0, 0, 7, 7, 7, 7, 7, 7, 0, 0, 0, 7, 7, 7, 7, 2   ; ..BBBBBB...BBBBK
+        db  0, 7, 7, 7, 7, 7, 7, 0, 0, 0, 0, 0, 7, 7, 2, 2   ; .BBBBBB.....BBKK
+        db  0, 7, 7, 7, 7, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2   ; .BBBB........KKK
+        db  2, 7, 7, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0   ; KBBB..........K.
+        times 2 db  2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0   ; KKK.............
+        db  2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0   ; KK..............
+        times 4 db  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0   ; ................
+
+; Goomba
+spr_goomba:
+        db  0, 0, 0, 0, 0, 0, 5, 5, 5, 5, 0, 0, 0, 0, 0, 0   ; ......NNNN......
+        db  0, 0, 0, 0, 5, 5, 5, 5, 5, 5, 5, 5, 0, 0, 0, 0   ; ....NNNNNNNN....
+        db  0, 0, 0, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 0, 0, 0   ; ...NNNNNNNNNN...
+        db  0, 0, 5, 5, 2, 2, 5, 5, 5, 5, 2, 2, 5, 5, 0, 0   ; ..NNKKNNNNKKNN..
+        db  0, 5, 5, 5, 3, 2, 5, 5, 5, 5, 2, 3, 5, 5, 5, 0   ; .NNNWKNNNNKWNNN.
+        db  0, 5, 5, 5, 3, 2, 2, 5, 5, 2, 2, 3, 5, 5, 5, 0   ; .NNNWKKNNKKWNNN.
+        db  5, 5, 5, 5, 3, 3, 2, 5, 5, 2, 3, 3, 5, 5, 5, 5   ; NNNNWWKNNKWWNNNN
+        times 2 db  5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5   ; NNNNNNNNNNNNNNNN
+        db  0, 5, 5, 5, 5,17,17,17,17,17,17, 5, 5, 5, 5, 0   ; .NNNNTTTTTTNNNN.
+        times 2 db  0, 0, 0, 0,17,17,17,17,17,17,17,17, 0, 0, 0, 0   ; ....TTTTTTTT....
+        db  0, 0, 0, 2, 2,17,17,17,17,17,17, 2, 2, 0, 0, 0   ; ...KKTTTTTTKK...
+        db  0, 0, 2, 2, 2, 2,17,17,17,17, 2, 2, 2, 2, 0, 0   ; ..KKKKTTTTKKKK..
+        db  0, 0, 2, 2, 2, 2, 2, 0, 0, 2, 2, 2, 2, 2, 0, 0   ; ..KKKKK..KKKKK..
+        db  0, 0, 0, 2, 2, 2, 0, 0, 0, 0, 2, 2, 2, 0, 0, 0   ; ...KKK....KKK...
+
+; Goomba after a stomp
+spr_goomba_flat:
+        times 10 db  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0   ; ................
+        db  0, 0, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 0, 0   ; ..NNNNNNNNNNNN..
+        db  0, 5, 5, 2, 2, 3, 5, 5, 5, 5, 3, 2, 2, 5, 5, 0   ; .NNKKWNNNNWKKNN.
+        db  5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5   ; NNNNNNNNNNNNNNNN
+        db  0, 5, 5,17,17,17,17,17,17,17,17,17,17, 5, 5, 0   ; .NNTTTTTTTTTTNN.
+        db  0, 2, 2, 2, 2, 2, 0, 0, 0, 0, 2, 2, 2, 2, 2, 0   ; .KKKKK....KKKKK.
+        db  0, 0, 2, 2, 2, 0, 0, 0, 0, 0, 0, 2, 2, 2, 0, 0   ; ..KKK......KKK..
+
+; Koopa (faces left)
+spr_koopa:
+        db  0, 0,17,17, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0   ; ..TT............
+        db  0,17,17,17,17, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0   ; .TTTT...........
+        db  0,17, 2,17,17, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0   ; .TKTT...........
+        db  0,17,17,17,17, 0, 0, 0,13,13,13,13,13, 0, 0, 0   ; .TTTT...HHHHH...
+        db  0, 0,17,17,17, 0, 0,13,12,12,14,12,12,13, 0, 0   ; ..TTT..HGGLGGH..
+        db  0, 0,17,17,17, 0,13,12,14,12,12,12,14,12,13, 0   ; ..TTT.HGLGGGLGH.
+        db  0, 0,17,17, 0,13,12,12,12,13,12,12,12,12,13, 0   ; ..TT.HGGGHGGGGH.
+        db  0, 0, 0,17,17,13,12,14,12,12,12,14,12,12,13, 0   ; ...TTHGLGGGLGGH.
+        db  0, 0, 0,17,17,13,12,12,12,13,12,12,12,12,13, 0   ; ...TTHGGGHGGGGH.
+        db  0, 0, 0, 0,13,12,12,14,12,12,12,14,12,12,13, 0   ; ....HGGLGGGLGGH.
+        db  0, 0, 0, 0, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 0   ; ....WWWWWWWWWWW.
+        db  0, 0, 0,17,17, 3, 3, 3, 3, 3, 3, 3, 3,17,17, 0   ; ...TTWWWWWWWWTT.
+        db  0, 0, 0,17,17,17, 0, 0, 0, 0, 0,17,17,17, 0, 0   ; ...TTT.....TTT..
+        db  0, 0,22,22,22, 0, 0, 0, 0, 0,22,22,22, 0, 0, 0   ; ..QQQ.....QQQ...
+        db  0,22,22,22,22, 0, 0, 0, 0,22,22,22,22, 0, 0, 0   ; .QQQQ....QQQQ...
+        db  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0   ; ................
+
+; Koopa shell
+spr_shell:
+        times 6 db  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0   ; ................
+        db  0, 0, 0, 0, 0,13,13,13,13,13,13, 0, 0, 0, 0, 0   ; .....HHHHHH.....
+        db  0, 0, 0,13,13,12,12,14,12,12,14,13,13, 0, 0, 0   ; ...HHGGLGGLHH...
+        db  0, 0,13,12,12,12,13,12,12,12,13,12,12,13, 0, 0   ; ..HGGGHGGGHGGH..
+        db  0,13,12,14,12,12,12,13,12,12,12,14,12,12,13, 0   ; .HGLGGGHGGGLGGH.
+        db  0,13,12,12,12,13,12,12,12,13,12,12,12,12,13, 0   ; .HGGGHGGGHGGGGH.
+        db  0,13,12,12,14,12,12,12,14,12,12,12,14,12,13, 0   ; .HGGLGGGLGGGLGH.
+        db  3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3   ; WWWWWWWWWWWWWWWW
+        db  0, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 0   ; .WWWWWWWWWWWWWW.
+        db  0, 0,13,13,13,13,13,13,13,13,13,13,13,13, 0, 0   ; ..HHHHHHHHHHHH..
+        db  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0   ; ................
+
+; Mushroom
+spr_mushroom:
+        db  0, 0, 0, 0, 0, 0, 4, 4, 4, 4, 0, 0, 0, 0, 0, 0   ; ......RRRR......
+        db  0, 0, 0, 0, 4, 4, 4, 4, 4, 4, 4, 4, 0, 0, 0, 0   ; ....RRRRRRRR....
+        db  0, 0, 0, 4, 4, 3, 3, 4, 4, 4, 4, 4, 4, 0, 0, 0   ; ...RRWWRRRRRR...
+        db  0, 0, 4, 4, 3, 3, 3, 3, 4, 4, 3, 3, 4, 4, 0, 0   ; ..RRWWWWRRWWRR..
+        db  0, 4, 4, 4, 3, 3, 3, 3, 4, 4, 3, 3, 3, 4, 4, 0   ; .RRRWWWWRRWWWRR.
+        db  0, 4, 4, 4, 4, 3, 3, 4, 4, 4, 4, 3, 3, 4, 4, 0   ; .RRRRWWRRRRWWRR.
+        db  4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4   ; RRRRRRRRRRRRRRRR
+        db  4, 4, 3, 3, 4, 4, 4, 4, 4, 4, 4, 3, 3, 4, 4, 4   ; RRWWRRRRRRRWWRRR
+        db  4, 3, 3, 3, 3, 4, 4, 4, 4, 4, 3, 3, 3, 3, 4, 4   ; RWWWWRRRRRWWWWRR
+        db  0, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 0   ; .RRRRRRRRRRRRRR.
+        db  0, 0, 0, 0,17,17,17,17,17,17,17,17, 0, 0, 0, 0   ; ....TTTTTTTT....
+        times 2 db  0, 0, 0,17,17,17, 2,17,17, 2,17,17,17, 0, 0, 0   ; ...TTTKTTKTTT...
+        db  0, 0, 0,17,17,17,17,17,17,17,17,17,17, 0, 0, 0   ; ...TTTTTTTTTT...
+        db  0, 0, 0, 0,17,17,17,17,17,17,17,17, 0, 0, 0, 0   ; ....TTTTTTTT....
+        db  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0   ; ................
+
+; Coin (map coin and coin pop)
+spr_coin:
+        db  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0   ; ................
+        db  0, 0, 0, 0, 0, 0,16,16,16,16, 0, 0, 0, 0, 0, 0   ; ......CCCC......
+        db  0, 0, 0, 0, 0,16,19,19,19,19,16, 0, 0, 0, 0, 0   ; .....CEEEEC.....
+        db  0, 0, 0, 0,16,19,19,16,16,19,19,16, 0, 0, 0, 0   ; ....CEECCEEC....
+        db  0, 0, 0, 0,16,19,16,16,16,16,19,16, 0, 0, 0, 0   ; ....CECCCCEC....
+        times 4 db  0, 0, 0, 0,16,19,16, 3,16,16,19,16, 0, 0, 0, 0   ; ....CECWCCEC....
+        times 2 db  0, 0, 0, 0,16,19,16,16,16,16,19,16, 0, 0, 0, 0   ; ....CECCCCEC....
+        db  0, 0, 0, 0,16,19,19,16,16,19,19,16, 0, 0, 0, 0   ; ....CEECCEEC....
+        db  0, 0, 0, 0, 0,16,19,19,19,19,16, 0, 0, 0, 0, 0   ; .....CEEEEC.....
+        db  0, 0, 0, 0, 0, 0,16,16,16,16, 0, 0, 0, 0, 0, 0   ; ......CCCC......
+        times 2 db  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0   ; ................
+
+; Flag on the pole
+spr_flag:
+        db  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 3   ; ..............WW
+        db  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 3, 3, 3   ; ............WWWW
+        db  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 3, 3, 3, 3, 3   ; ..........WWWWWW
+        db  0, 0, 0, 0, 0, 0, 0, 0, 3, 3, 3, 3,13,13, 3, 3   ; ........WWWWHHWW
+        db  0, 0, 0, 0, 0, 0, 3, 3, 3, 3, 3,13,13,13, 3, 3   ; ......WWWWWHHHWW
+        db  0, 0, 0, 0, 3, 3, 3, 3, 3, 3, 3,13,13,13, 3, 3   ; ....WWWWWWWHHHWW
+        db  0, 0, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,13,13, 3, 3   ; ..WWWWWWWWWWHHWW
+        db  3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3   ; WWWWWWWWWWWWWWWW
+        db  0, 0, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3   ; ..WWWWWWWWWWWWWW
+        db  0, 0, 0, 0, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3   ; ....WWWWWWWWWWWW
+        db  0, 0, 0, 0, 0, 0, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3   ; ......WWWWWWWWWW
+        db  0, 0, 0, 0, 0, 0, 0, 0, 3, 3, 3, 3, 3, 3, 3, 3   ; ........WWWWWWWW
+        db  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 3, 3, 3, 3, 3   ; ..........WWWWWW
+        db  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 3, 3, 3   ; ............WWWW
+        db  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 3   ; ..............WW
+        db  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0   ; ................
+
+; Tile 1: ground
+tile_ground:
+        db 22,22,22,22,22,22,22,22,22,21,22,22,22,22,22,22   ; QQQQQQQQQXQQQQQQ
+        times 3 db 22, 5, 5, 5, 5, 5, 5, 5, 5,21,22, 5, 5, 5, 5,21   ; QNNNNNNNNXQNNNNX
+        db 22, 5, 5, 5, 5, 5, 5, 5, 5,21,21, 5, 5, 5, 5,21   ; QNNNNNNNNXXNNNNX
+        db 22, 5, 5, 5, 5, 5, 5, 5, 5,21,22,21, 5, 5, 5,21   ; QNNNNNNNNXQXNNNX
+        db 22, 5, 5, 5, 5, 5, 5, 5, 5,21,22,22,21,21,21,22   ; QNNNNNNNNXQQXXXQ
+        db 22, 5, 5, 5, 5, 5, 5, 5, 5,21,22, 5, 5, 5, 5,21   ; QNNNNNNNNXQNNNNX
+        db 21,21, 5, 5, 5, 5, 5, 5,21,22,22, 5, 5, 5, 5,21   ; XXNNNNNNXQQNNNNX
+        db 22,22,21,21, 5, 5, 5, 5,21,22, 5, 5, 5, 5, 5,21   ; QQXXNNNNXQNNNNNX
+        db 22, 5, 5,22,21,21,21,21,22, 5, 5, 5, 5, 5, 5,21   ; QNNQXXXXQNNNNNNX
+        times 2 db 22, 5, 5,22, 5, 5, 5,21,22, 5, 5, 5, 5, 5, 5,21   ; QNNQNNNXQNNNNNNX
+        db 22, 5, 5,22, 5, 5, 5,21,22, 5, 5, 5, 5, 5,21,21   ; QNNQNNNXQNNNNNXX
+        db 22, 5, 5,22, 5, 5, 5,21,22,21,21,21,21,21,21,22   ; QNNQNNNXQXXXXXXQ
+        db 21,21,21,21,21,21,21,21,21,21,22,22,22,22,22,21   ; XXXXXXXXXXQQQQQX
+
+; Tile 2: brick
+tile_brick:
+        db  9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9   ; MMMMMMMMMMMMMMMM
+        times 3 db  8, 8, 8, 8, 8, 8, 8, 9, 8, 8, 8, 8, 8, 8, 8, 9   ; OOOOOOOMOOOOOOOM
+        db  9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9   ; MMMMMMMMMMMMMMMM
+        times 3 db  8, 8, 8, 9, 8, 8, 8, 8, 8, 8, 8, 9, 8, 8, 8, 8   ; OOOMOOOOOOOMOOOO
+        db  9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9   ; MMMMMMMMMMMMMMMM
+        times 3 db  8, 8, 8, 8, 8, 8, 8, 9, 8, 8, 8, 8, 8, 8, 8, 9   ; OOOOOOOMOOOOOOOM
+        db  9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9   ; MMMMMMMMMMMMMMMM
+        times 3 db  8, 8, 8, 9, 8, 8, 8, 8, 8, 8, 8, 9, 8, 8, 8, 8   ; OOOMOOOOOOOMOOOO
+
+; Tiles 3 and 4: "?" block
+tile_question:
+        db 11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11   ; DDDDDDDDDDDDDDDD
+        db 11,10,10,10,10,10,10,10,10,10,10,10,10,10,10, 2   ; DYYYYYYYYYYYYYYK
+        db 11,10, 2,10,10,10,10,10,10,10,10,10,10, 2,10, 2   ; DYKYYYYYYYYYYKYK
+        db 11,10,10,10,10, 3, 3, 3, 3, 3,10,10,10,10,10, 2   ; DYYYYWWWWWYYYYYK
+        db 11,10,10,10, 3, 3,11,11,11, 3, 3,10,10,10,10, 2   ; DYYYWWDDDWWYYYYK
+        db 11,10,10,10, 3, 3,11,10,10, 3, 3,11,10,10,10, 2   ; DYYYWWDYYWWDYYYK
+        db 11,10,10,10,10,11,11,10,10, 3, 3,11,10,10,10, 2   ; DYYYYDDYYWWDYYYK
+        db 11,10,10,10,10,10,10,10, 3, 3,11,11,10,10,10, 2   ; DYYYYYYYWWDDYYYK
+        db 11,10,10,10,10,10,10, 3, 3,11,11,10,10,10,10, 2   ; DYYYYYYWWDDYYYYK
+        db 11,10,10,10,10,10,10, 3, 3,11,10,10,10,10,10, 2   ; DYYYYYYWWDYYYYYK
+        db 11,10,10,10,10,10,10,10,11,11,10,10,10,10,10, 2   ; DYYYYYYYDDYYYYYK
+        db 11,10,10,10,10,10,10, 3, 3,10,10,10,10,10,10, 2   ; DYYYYYYWWYYYYYYK
+        db 11,10,10,10,10,10,10, 3, 3,11,10,10,10,10,10, 2   ; DYYYYYYWWDYYYYYK
+        db 11,10, 2,10,10,10,10,10,11,11,10,10,10, 2,10, 2   ; DYKYYYYYDDYYYKYK
+        db 11,10,10,10,10,10,10,10,10,10,10,10,10,10,10, 2   ; DYYYYYYYYYYYYYYK
+        db  2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2   ; KKKKKKKKKKKKKKKK
+
+; Tile 5: empty block
+tile_empty:
+        db  2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2   ; KKKKKKKKKKKKKKKK
+        db  2,21, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5,21, 2   ; KXNNNNNNNNNNNNXK
+        db  2, 5, 2, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 2, 5, 2   ; KNKNNNNNNNNNNKNK
+        times 10 db  2, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 2   ; KNNNNNNNNNNNNNNK
+        db  2, 5, 2, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 2, 5, 2   ; KNKNNNNNNNNNNKNK
+        db  2,21, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5,21, 2   ; KXNNNNNNNNNNNNXK
+        db  2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2   ; KKKKKKKKKKKKKKKK
+
+; Tile 6: pipe top left
+tile_pipe_tl:
+        db  2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2   ; KKKKKKKKKKKKKKKK
+        times 14 db  2,14,14,12,12,12,12,12,12,12,12,12,12,12,12,12   ; KLLGGGGGGGGGGGGG
+        db  2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2   ; KKKKKKKKKKKKKKKK
+
+; Tile 7: pipe top right
+tile_pipe_tr:
+        db  2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2   ; KKKKKKKKKKKKKKKK
+        times 14 db 12,12,12,12,12,12,12,12,12,13,13,12,13,13,13, 2   ; GGGGGGGGGHHGHHHK
+        db  2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2   ; KKKKKKKKKKKKKKKK
+
+; Tile 8: pipe body left
+tile_pipe_bl:
+        times 16 db  0, 0, 2,14,14,12,12,12,12,12,12,12,12,12,12,12   ; ..KLLGGGGGGGGGGG
+
+; Tile 9: pipe body right
+tile_pipe_br:
+        times 16 db 12,12,12,12,12,12,12,13,13,12,13,13, 2, 0, 0, 0   ; GGGGGGGHHGHHK...
+
+; Tile 10: stair block
+tile_stair:
+        db 22, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5,21   ; QNNNNNNNNNNNNNNX
+        db  5,22, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5,21,21   ; NQNNNNNNNNNNNNXX
+        db  5, 5,22, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5,21,21,21   ; NNQNNNNNNNNNNXXX
+        db  5, 5, 5,22,22,22,22,22,22,22,22,22,22,21,21,21   ; NNNQQQQQQQQQQXXX
+        times 8 db  5, 5, 5,22, 5, 5, 5, 5, 5, 5, 5, 5,21,21,21,21   ; NNNQNNNNNNNNXXXX
+        db  5, 5, 5,21,21,21,21,21,21,21,21,21,21,21,21,21   ; NNNXXXXXXXXXXXXX
+        db  5, 5,21,21,21,21,21,21,21,21,21,21,21,21,21,21   ; NNXXXXXXXXXXXXXX
+        db  5,21,21,21,21,21,21,21,21,21,21,21,21,21,21,21   ; NXXXXXXXXXXXXXXX
+        db 21,21,21,21,21,21,21,21,21,21,21,21,21,21,21,21   ; XXXXXXXXXXXXXXXX
+
+; Tile 12: flag pole
+tile_pole:
+        times 16 db  0, 0, 0, 0, 0, 0, 0,14,13, 0, 0, 0, 0, 0, 0, 0   ; .......LH.......
+
+; Tile 14: castle door (not solid)
+tile_door:
+        times 16 db  2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2   ; KKKKKKKKKKKKKKKK
+
+; ============================================================================
+;  TEST CODE FOR MODULE 3 ONLY  (it is removed in module 4)
+;  Draws the sky, the start of the level and some of our sprites
+;  (Small, Super and jumping Mario, Goomba, Koopa, mushroom, coin),
+;  waits for a key and goes back to DOS.
 ; ============================================================================
 
 RunState:
-        call DrawColourTest
+        push C_SKY                  ; sky
+        push PLAY_H
+        push SCREEN_W
+        push 0
+        push 0
+        call FillRect
+        call ResetMap
+        call DrawMap                ; tiles use DrawSprite now
+        push 0                      ; Small Mario
+        push spr_small_stand
+        push 144
+        push 24
+        call DrawSprite
+        push SPR_MIRROR             ; Small Mario walking, facing left
+        push spr_small_run
+        push 144
+        push 48
+        call DrawSprite
+        push 0                      ; jumping Mario
+        push spr_small_jump
+        push 104
+        push 84
+        call DrawSprite
+        push SPR_TALL               ; Super Mario (16x32)
+        push spr_super_stand
+        push 128
+        push 132
+        call DrawSprite
+        push 0                      ; mushroom on top of the "?" block
+        push spr_mushroom
+        push 80
+        push 112
+        call DrawSprite
+        push 0                      ; coin above the first "?" block
+        push spr_coin
+        push 80
+        push 64
+        call DrawSprite
+        push 0                      ; Goomba
+        push spr_goomba
+        push 144
+        push 200
+        call DrawSprite
+        push SPR_MIRROR             ; Koopa facing right
+        push spr_koopa
+        push 144
+        push 288
+        call DrawSprite
         call WaitKey
         mov  word [game_state], ST_EXIT
         ret
@@ -867,20 +1453,6 @@ ShutdownProgram:
 ;  They only let this version assemble and run; each one is replaced
 ;  by the real code in the module shown next to it.
 ; ============================================================================
-DrawSprite:
-        ret  8                      ; real one in module 3
-spr_coin:           db 0                    ; real one in module 3
-tile_brick:         db 0                    ; real one in module 3
-tile_door:          db 0                    ; real one in module 3
-tile_empty:         db 0                    ; real one in module 3
-tile_ground:        db 0                    ; real one in module 3
-tile_pipe_bl:       db 0                    ; real one in module 3
-tile_pipe_br:       db 0                    ; real one in module 3
-tile_pipe_tl:       db 0                    ; real one in module 3
-tile_pipe_tr:       db 0                    ; real one in module 3
-tile_pole:          db 0                    ; real one in module 3
-tile_question:      db 0                    ; real one in module 3
-tile_stair:         db 0                    ; real one in module 3
 ClearScreenColour:
         ret  2                      ; real one in module 4
 InstallKeyboard:

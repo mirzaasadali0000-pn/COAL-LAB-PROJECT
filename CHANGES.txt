@@ -1,18 +1,18 @@
-MODULE 2 OF 8 - VIDEO AND LEVEL MAP
+MODULE 3 OF 8 - SPRITES
 ============================================================
 
 Made by : Abdul Rehman (25F-3044)
-Version : modules 1 to 2 are done
+Version : modules 1 to 3 are done
 
 NEW IN THIS VERSION
 -------------------
-Mode 13h, our 24-colour palette, PutPixel, FillRect, DrawFrameBox, the colour test screen, the 60x12 level map (orig_map / work_map), GetTile, SetTile, SolidAt, DrawTile, DrawMap.
+DrawSprite (transparency, mirroring, tall sprites, blinking, clipping on all 4 sides) and all our sprite and tile pictures.
 
 HOW TO TEST (in DOSBox)
 -----------------------
 BUILD
 MARIO
-Run MARIO: the colour test screen is shown. Press any key to go back to DOS.
+Run MARIO: the start of the level with Mario, Super Mario, a Goomba, a Koopa, a mushroom and a coin. Press any key to go back to DOS.
 
 NOTE
 ----
@@ -20,8 +20,8 @@ Procedures that belong to later modules are empty stubs at the end
 of mario.asm, and a small "TEST CODE" section shows what this module
 can do.  Both are removed when the next module is added.
 
-Lines added since the last version  : 510
-Lines removed since the last version: 16
-Total lines in mario.asm            : 895
+Lines added since the last version  : 593
+Lines removed since the last version: 21
+Total lines in mario.asm            : 1467
 
 test_screen.png shows what this version looks like when it runs.
