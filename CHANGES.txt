@@ -1,18 +1,18 @@
-MODULE 4 OF 8 - FRAME BUFFER AND CAMERA
+MODULE 5 OF 8 - KEYBOARD AND TIMER INTERRUPTS
 ============================================================
 
 Made by : Mirza Asad Ali (25F-3085)
-Version : modules 1 to 4 are done
+Version : modules 1 to 5 are done
 
 NEW IN THIS VERSION
 -------------------
-AllocFrameBuffer (INT 21h 4Ah/48h), ClearFrameBuffer (REP STOSW), CopyFrameBuffer (REP MOVSW), FreeFrameBuffer, UpdateCamera, WorldToScreen, IsOnScreen.
+Our own INT 09h (key_state / key_hit tables, E0h prefix, EOI) and INT 08h (PIT at 30 Hz, chaining to the old handler), WaitTick, the game clock.
 
 HOW TO TEST (in DOSBox)
 -----------------------
 BUILD
 MARIO
-Run MARIO: press Right / Left arrow to move the camera through the whole level (no flicker). Esc goes back to DOS.
+Run MARIO: hold Right / Left arrow to scroll smoothly at 30 frames a second. Esc goes back to DOS and the DOS keyboard still works.
 
 NOTE
 ----
@@ -20,8 +20,8 @@ Procedures that belong to later modules are empty stubs at the end
 of mario.asm, and a small "TEST CODE" section shows what this module
 can do.  Both are removed when the next module is added.
 
-Lines added since the last version  : 220
-Lines removed since the last version: 69
-Total lines in mario.asm            : 1618
+Lines added since the last version  : 282
+Lines removed since the last version: 32
+Total lines in mario.asm            : 1868
 
 test_screen.png shows what this version looks like when it runs.

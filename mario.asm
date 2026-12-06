@@ -3,8 +3,8 @@
 ;  Team : 25F-3044 Abdul Rehman, 25F-3085 Mirza Asad Ali, 25F-3047 Umair Bilal
 ;  Build: nasm -f bin mario.asm -o MARIO.COM   (or BUILD.BAT)
 ;
-;  VERSION 4 OF 8  -  modules 1 to 4 are done.
-;  New in this version: Module 4 - Frame Buffer and Camera.
+;  VERSION 5 OF 8  -  modules 1 to 5 are done.
+;  New in this version: Module 5 - Keyboard and Timer Interrupts.
 ;  Procedures of later modules are empty stubs at the end of the file,
 ;  and a small test section shows what this module can do.
 ;
@@ -1554,17 +1554,287 @@ IsOnScreen:
 .done:  pop  bp
         ret  2
 
+; ############################################################################
+;  MODULE 5 OF 8: KEYBOARD AND TIMER INTERRUPTS
+;  Covers manual modules 7 (Keyboard Interrupt) and 8 (Timer and Game Clock).
+; ############################################################################
+
 ; ============================================================================
-;  TEST CODE FOR MODULE 4 ONLY  (it is removed in module 5)
-;  Everything is drawn in the frame buffer and copied to the screen
-;  in one go.  Right / Left arrow moves the camera 8 pixels (BIOS keys),
-;  Esc goes back to DOS.
+;  MANUAL MODULE 7 - KEYBOARD INTERRUPT
+;  Our own INT 09h keeps a table of which keys are held, so Right, Shift and
+;  Space can all work at the same time.
+; ============================================================================
+
+; InstallKeyboard - save the old INT 09h (AH=35h) and put ours in (AH=25h).
+InstallKeyboard:
+        push ax
+        push bx
+        push dx
+        push es
+        mov  ax, 3509h
+        int  21h                    ; ES:BX = old handler
+        mov  [old_int09], bx
+        mov  [old_int09+2], es
+        mov  ax, 2509h
+        mov  dx, KeyboardISR        ; DS:DX = our handler
+        int  21h
+        pop  es
+        pop  dx
+        pop  bx
+        pop  ax
+        ret
+
+; RemoveKeyboard - put the old INT 09h back so DOS can read keys again.
+RemoveKeyboard:
+        push ax
+        push dx
+        push ds
+        mov  dx, [old_int09]
+        mov  ax, [old_int09+2]
+        or   ax, ax
+        jz   .done
+        mov  ds, ax
+        mov  ax, 2509h
+        int  21h
+.done:  pop  ds
+        pop  dx
+        pop  ax
+        ret
+
+; KeyboardISR - runs on every key press and release.
+;  - read the scan code from port 60h
+;  - E0h is only a prefix (arrow keys): ignore it
+;  - bit 7 set = released: key_state = 0
+;  - bit 7 clear = pressed: key_state = 1, and key_hit = 1 if it was not
+;    already held (so keeping a key down does not repeat)
+;  - tell the interrupt controller we are done (OUT 20h, 20h) and IRET
+; Keeps: all registers (flags come back with IRET)
+KeyboardISR:
+        push ax
+        push bx
+        push ds
+        push cs
+        pop  ds                     ; our variables, whatever DS was
+        in   al, 60h
+        cmp  al, 0E0h
+        je   .eoi
+        mov  bl, al
+        and  bx, 007Fh              ; BX = key number
+        test al, 80h
+        jnz  .release
+        cmp  byte [key_state+bx], 0
+        jne  .held
+        mov  byte [key_hit+bx], 1
+.held:  mov  byte [key_state+bx], 1
+        jmp  .eoi
+.release:
+        mov  byte [key_state+bx], 0
+.eoi:   mov  al, 20h
+        out  20h, al
+        pop  ds
+        pop  bx
+        pop  ax
+        iret
+
+; KeyHit(scan) - Out: AX = 1 if the key was pressed since the last call.
+KeyHit:
+        push bp
+        mov  bp, sp
+        push bx
+        mov  bx, [bp+4]
+        and  bx, 007Fh
+        xor  ax, ax
+        cli                         ; read and clear in one go
+        xchg al, [key_hit+bx]
+        sti
+        pop  bx
+        pop  bp
+        ret  2
+
+; ClearKeyHits - forget all key presses (used when the state changes).
+ClearKeyHits:
+        push ax
+        push cx
+        push di
+        push es
+        push ds
+        pop  es
+        mov  di, key_hit
+        mov  cx, 128
+        xor  al, al
+        cld
+        cli
+        rep  stosb
+        sti
+        pop  es
+        pop  di
+        pop  cx
+        pop  ax
+        ret
+
+; ============================================================================
+;  MANUAL MODULE 8 - TIMER AND GAME CLOCK
+;  The timer chip is set to 30 ticks a second (the physics numbers of the
+;  manual are made for about 30 fps).  The game waits for each tick, so it
+;  runs at the same speed on every PC.  No delay loops.
+; ============================================================================
+
+; InstallTimer - save the old INT 08h, install TimerISR and program the PIT:
+; port 43h = command (36h = channel 0, low+high byte, mode 3),
+; port 40h = divisor, low byte then high byte.   Keeps: all registers
+InstallTimer:
+        push ax
+        push bx
+        push dx
+        push es
+        mov  ax, 3508h
+        int  21h
+        mov  [old_int08], bx
+        mov  [old_int08+2], es
+        cli
+        mov  ax, 2508h
+        mov  dx, TimerISR
+        int  21h
+        mov  al, 36h
+        out  43h, al
+        mov  ax, PIT_DIVISOR
+        out  40h, al
+        mov  al, ah
+        out  40h, al
+        sti
+        pop  es
+        pop  dx
+        pop  bx
+        pop  ax
+        ret
+
+; RemoveTimer - back to 18.2 Hz (divisor 0 = 65536) and the old INT 08h.
+RemoveTimer:
+        push ax
+        push dx
+        push ds
+        cli
+        mov  al, 36h
+        out  43h, al
+        xor  al, al
+        out  40h, al
+        out  40h, al
+        mov  dx, [old_int08]
+        mov  ax, [old_int08+2]
+        or   ax, ax
+        jz   .done
+        mov  ds, ax
+        mov  ax, 2508h
+        int  21h
+.done:  sti
+        pop  ds
+        pop  dx
+        pop  ax
+        ret
+
+; TimerISR - 30 times a second: tick_count + 1.  We also add our divisor to
+; pit_accum; when it overflows, a normal 18.2 Hz BIOS tick has passed and
+; we jump to the old handler (it keeps the DOS clock right and sends the
+; EOI).  Otherwise we send the EOI ourselves.   Keeps: all registers
+TimerISR:
+        push ax
+        push ds
+        push cs
+        pop  ds
+        inc  word [tick_count]
+        add  word [pit_accum], PIT_DIVISOR
+        jc   .chain
+        mov  al, 20h
+        out  20h, al
+        pop  ds
+        pop  ax
+        iret
+.chain: pop  ds
+        pop  ax
+        jmp  far [cs:old_int08]
+
+; WaitTick - frame step 1: sleep (HLT) until the next timer tick.
+WaitTick:
+        push ax
+.wait:  mov  ax, [tick_count]
+        cmp  ax, [last_tick]
+        jne  .ticked
+        sti
+        hlt
+        jmp  .wait
+.ticked:
+        mov  [last_tick], ax
+        pop  ax
+        ret
+
+; StartClock - 300 seconds at the start of every life.
+StartClock:
+        mov  word [time_left], START_TIME
+        mov  word [clock_ticks], 0
+        ; fall through: start counting from now
+
+; ResumeClock - forget the ticks that passed while the clock was frozen.
+ResumeClock:
+        push ax
+        mov  ax, [tick_count]
+        mov  [clock_last_tick], ax
+        pop  ax
+        ret
+
+; UpdateClock - called only while PLAYING, so the clock stops when paused,
+; dying or after the flag.  Adds the ticks since the last call and takes
+; one second off the time for every 30 ticks.   Keeps: all registers
+UpdateClock:
+        push ax
+        mov  ax, [tick_count]
+        sub  ax, [clock_last_tick]
+        add  [clock_ticks], ax
+        mov  ax, [tick_count]
+        mov  [clock_last_tick], ax
+.second:
+        cmp  word [clock_ticks], TICKS_PER_SEC
+        jb   .done
+        sub  word [clock_ticks], TICKS_PER_SEC
+        cmp  word [time_left], 0
+        je   .done
+        dec  word [time_left]
+        jmp  .second
+.done:  pop  ax
+        ret
+
+; ============================================================================
+;  TEST CODE FOR MODULE 5 ONLY  (it is removed in module 6)
+;  Our own keyboard and timer handlers are installed.  The main loop
+;  now runs one frame every timer tick (30 a second).  Hold Right /
+;  Left to scroll the level smoothly (2 px a frame, both keys can be
+;  held), Esc goes back to DOS.
 ; ============================================================================
 
 RunState:
         push ax
+        cmp  byte [test_ready], 0
+        jne  .go
         call ResetMap
-.frame: call ClearFrameBuffer
+        mov  byte [test_ready], 1
+.go:    push SC_ESC
+        call KeyHit
+        or   ax, ax
+        jz   .keys
+        mov  word [game_state], ST_EXIT
+        jmp  .done
+.keys:  cmp  byte [key_state+SC_RIGHT], 0
+        je   .no_right
+        add  word [camera_x], 2
+        cmp  word [camera_x], CAMERA_MAX
+        jle  .no_right
+        mov  word [camera_x], CAMERA_MAX
+.no_right:
+        cmp  byte [key_state+SC_LEFT], 0
+        je   .draw
+        sub  word [camera_x], 2
+        jge  .draw
+        mov  word [camera_x], 0
+.draw:  call ClearFrameBuffer
         call DrawMap
         push 0                      ; Mario at his start, through the camera
         push spr_small_stand
@@ -1574,28 +1844,14 @@ RunState:
         push ax
         call DrawSprite
         call CopyFrameBuffer
-        mov  ah, 00h                ; wait for a key, AH = scan code
-        int  16h
-        cmp  ah, SC_ESC
-        je   .quit
-        cmp  ah, SC_RIGHT
-        jne  .left
-        add  word [camera_x], 8
-        cmp  word [camera_x], CAMERA_MAX
-        jle  .frame
-        mov  word [camera_x], CAMERA_MAX
-        jmp  .frame
-.left:  cmp  ah, SC_LEFT
-        jne  .frame
-        sub  word [camera_x], 8
-        jge  .frame
-        mov  word [camera_x], 0
-        jmp  .frame
-.quit:  mov  word [game_state], ST_EXIT
-        pop  ax
+.done:  pop  ax
         ret
 
+test_ready db 0
+
 ShutdownProgram:
+        call RemoveTimer
+        call RemoveKeyboard
         call FreeFrameBuffer
         call SetTextMode
         mov  ax, 4C00h
@@ -1606,12 +1862,6 @@ ShutdownProgram:
 ;  They only let this version assemble and run; each one is replaced
 ;  by the real code in the module shown next to it.
 ; ============================================================================
-InstallKeyboard:
-        ret                         ; real one in module 5
-InstallTimer:
-        ret                         ; real one in module 5
-WaitTick:
-        ret                         ; real one in module 5
 ChangeState:
         ret  2                      ; real one in module 8
 DrawText:
