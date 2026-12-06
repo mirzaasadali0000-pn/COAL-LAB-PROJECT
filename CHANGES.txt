@@ -1,0 +1,25 @@
+MODULE 1 OF 8 - PROGRAM SKELETON
+============================================================
+
+Made by : Abdul Rehman (25F-3044)
+Version : modules 1 to 1 are done
+
+NEW IN THIS VERSION
+-------------------
+mario.asm part 1: ORG 100h, all EQU constants, all variables, .bss tables, Start, InitProgram and the main loop.
+
+HOW TO TEST (in DOSBox)
+-----------------------
+BUILD
+MARIO
+Run MARIO: it prints "Module 1 OK" and goes back to DOS.
+
+NOTE
+----
+Procedures that belong to later modules are empty stubs at the end
+of mario.asm, and a small "TEST CODE" section shows what this module
+can do.  Both are removed when the next module is added.
+
+Lines added since the last version  : 401
+Lines removed since the last version: 0
+Total lines in mario.asm            : 401
