@@ -1,18 +1,18 @@
-MODULE 1 OF 8 - PROGRAM SKELETON
+MODULE 2 OF 8 - VIDEO AND LEVEL MAP
 ============================================================
 
 Made by : Abdul Rehman (25F-3044)
-Version : modules 1 to 1 are done
+Version : modules 1 to 2 are done
 
 NEW IN THIS VERSION
 -------------------
-mario.asm part 1: ORG 100h, all EQU constants, all variables, .bss tables, Start, InitProgram and the main loop.
+Mode 13h, our 24-colour palette, PutPixel, FillRect, DrawFrameBox, the colour test screen, the 60x12 level map (orig_map / work_map), GetTile, SetTile, SolidAt, DrawTile, DrawMap.
 
 HOW TO TEST (in DOSBox)
 -----------------------
 BUILD
 MARIO
-Run MARIO: it prints "Module 1 OK" and goes back to DOS.
+Run MARIO: the colour test screen is shown. Press any key to go back to DOS.
 
 NOTE
 ----
@@ -20,6 +20,8 @@ Procedures that belong to later modules are empty stubs at the end
 of mario.asm, and a small "TEST CODE" section shows what this module
 can do.  Both are removed when the next module is added.
 
-Lines added since the last version  : 401
-Lines removed since the last version: 0
-Total lines in mario.asm            : 401
+Lines added since the last version  : 510
+Lines removed since the last version: 16
+Total lines in mario.asm            : 895
+
+test_screen.png shows what this version looks like when it runs.

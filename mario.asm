@@ -3,8 +3,8 @@
 ;  Team : 25F-3044 Abdul Rehman, 25F-3085 Mirza Asad Ali, 25F-3047 Umair Bilal
 ;  Build: nasm -f bin mario.asm -o MARIO.COM   (or BUILD.BAT)
 ;
-;  VERSION 1 OF 8  -  modules 1 to 1 are done.
-;  New in this version: Module 1 - Program Skeleton.
+;  VERSION 2 OF 8  -  modules 1 to 2 are done.
+;  New in this version: Module 2 - Video and Level Map.
 ;  Procedures of later modules are empty stubs at the end of the file,
 ;  and a small test section shows what this module can do.
 ;
@@ -358,39 +358,531 @@ InitProgram:
         ret
 
 
+; ############################################################################
+;  MODULE 2 OF 8: VIDEO AND LEVEL MAP
+;  Covers manual modules 2 (Video Mode and Colours) and 3 (Level Map and Tile Drawing).
+; ############################################################################
+
 ; ============================================================================
-;  TEST CODE FOR MODULE 1 ONLY  (it is removed in module 2)
-;  There are no game states, no graphics and no frame buffer yet.
-;  RunState stops the main loop at once, so this version starts,
-;  runs the main loop one time, prints a message and goes back to DOS.
+;  MANUAL MODULE 2 - VIDEO MODE AND COLOURS
+; ============================================================================
+
+; SetGraphicsMode / SetTextMode - BIOS INT 10h, AH=0: set video mode.
+SetGraphicsMode:
+        push ax
+        mov  ax, 0013h              ; Mode 13h: 320x200, 256 colours
+        int  10h
+        pop  ax
+        ret
+SetTextMode:
+        push ax
+        mov  ax, 0003h              ; normal 80x25 text mode
+        int  10h
+        pop  ax
+        ret
+
+; SetPalette - write our 24 colours to the VGA: first colour number to port
+; 3C8h, then red, green, blue (0..63) of each colour to port 3C9h.
+; Keeps: all registers
+SetPalette:
+        push ax
+        push cx
+        push dx
+        push si
+        mov  dx, 3C8h
+        xor  al, al                 ; start with colour 0
+        out  dx, al
+        inc  dx                     ; 3C9h
+        mov  si, palette_rgb
+        mov  cx, NUM_COLOURS*3
+        cld
+.next:  lodsb
+        out  dx, al
+        loop .next
+        pop  si
+        pop  dx
+        pop  cx
+        pop  ax
+        ret
+
+palette_rgb:                        ; R, G, B for colours 0..23
+        db  0, 0, 0,   23,37,63,    0, 0, 0,   63,63,63   ; 0 see-through, 1 sky, 2 black, 3 white
+        db 55,10, 6,   33,17, 5,   63,44,30,    8,16,52   ; 4 red, 5 brown, 6 skin, 7 blue
+        db 50,25,10,   22, 9, 3,   63,48,10,   40,24, 4   ; 8 brick, 9 mortar, 10/11 "?" block
+        db  8,44,10,    2,24, 4,   30,60,22,   40,40,42   ; 12-14 greens, 15 gray
+        db 63,52, 0,   56,43,28,   20,20,22,   63,63,18   ; 16 gold, 17 tan, 18 dark gray, 19 yellow
+        db  4, 6,22,   18, 8, 2,   60,34,14,   54,54,56   ; 20 navy, 21 dark brown, 22 orange, 23 light gray
+
+; PutPixel(x, y, colour) - one pixel in the frame buffer.
+; offset = y*320 + x, worked out with shifts: y*256 + y*64 + x.
+; Pixels outside the screen are ignored.   Keeps: all registers
+PutPixel:
+        push bp
+        mov  bp, sp
+        push ax
+        push di
+        push es
+        mov  ax, [bp+4]             ; x
+        cmp  ax, SCREEN_W           ; unsigned test also catches x < 0
+        jae  .done
+        mov  di, [bp+6]             ; y
+        cmp  di, SCREEN_H
+        jae  .done
+        mov  ax, di
+        shl  di, 8                  ; y*256
+        shl  ax, 6                  ; y*64
+        add  di, ax
+        add  di, [bp+4]             ; + x
+        mov  es, [fb_seg]
+        mov  al, [bp+8]
+        mov  [es:di], al
+.done:  pop  es
+        pop  di
+        pop  ax
+        pop  bp
+        ret  6
+
+; FillRect(x, y, w, h, colour) - filled rectangle in the frame buffer.
+; The rectangle is cut to the screen first, then each row is filled with
+; REP STOSB.  Local: [bp-2] = y where we stop.   Keeps: all registers
+FillRect:
+        push bp
+        mov  bp, sp
+        sub  sp, 2
+        push ax
+        push bx
+        push cx
+        push dx
+        push si
+        push di
+        push es
+        mov  bx, [bp+4]             ; BX = left x
+        mov  dx, bx
+        add  dx, [bp+8]             ; DX = right x + 1
+        cmp  bx, 0
+        jge  .l_ok
+        xor  bx, bx
+.l_ok:  cmp  dx, SCREEN_W
+        jle  .r_ok
+        mov  dx, SCREEN_W
+.r_ok:  cmp  bx, dx
+        jge  .done                  ; nothing left to draw
+        mov  si, [bp+6]             ; SI = top y
+        mov  ax, si
+        add  ax, [bp+10]            ; AX = bottom y + 1
+        cmp  si, 0
+        jge  .t_ok
+        xor  si, si
+.t_ok:  cmp  ax, SCREEN_H
+        jle  .b_ok
+        mov  ax, SCREEN_H
+.b_ok:  cmp  si, ax
+        jge  .done
+        mov  [bp-2], ax
+        sub  dx, bx                 ; DX = width after cutting
+        mov  es, [fb_seg]
+        cld
+.row:   mov  di, si
+        shl  di, 8
+        mov  ax, si
+        shl  ax, 6
+        add  di, ax                 ; DI = y*320
+        add  di, bx
+        mov  al, [bp+12]            ; colour
+        mov  cx, dx
+        rep  stosb
+        inc  si
+        cmp  si, [bp-2]
+        jl   .row
+.done:  pop  es
+        pop  di
+        pop  si
+        pop  dx
+        pop  cx
+        pop  bx
+        pop  ax
+        mov  sp, bp
+        pop  bp
+        ret  10
+
+; DrawFrameBox(x, y, w, h, colour) - a 2-pixel border, used on the screens.
+; Keeps: all registers
+DrawFrameBox:
+        push bp
+        mov  bp, sp
+        push ax
+        push word [bp+12]           ; top edge
+        push 2
+        push word [bp+8]
+        push word [bp+6]
+        push word [bp+4]
+        call FillRect
+        push word [bp+12]           ; bottom edge
+        push 2
+        push word [bp+8]
+        mov  ax, [bp+6]
+        add  ax, [bp+10]
+        sub  ax, 2
+        push ax
+        push word [bp+4]
+        call FillRect
+        push word [bp+12]           ; left edge
+        push word [bp+10]
+        push 2
+        push word [bp+6]
+        push word [bp+4]
+        call FillRect
+        push word [bp+12]           ; right edge
+        push word [bp+10]
+        push 2
+        push word [bp+6]
+        mov  ax, [bp+4]
+        add  ax, [bp+8]
+        sub  ax, 2
+        push ax
+        call FillRect
+        pop  ax
+        pop  bp
+        ret  10
+
+; DrawColourTest - the test screen of Module 2: a square of every game
+; colour and a dotted line made with PutPixel.   Keeps: all registers
+DrawColourTest:
+        push ax
+        push bx
+        push cx
+        push dx
+        push C_NAVY
+        call ClearScreenColour
+        mov  bx, 1                  ; BX = colour number
+        mov  cx, 16                 ; CX = x of the square
+        mov  dx, 24                 ; DX = y of the row
+.sq:    push C_LGRAY                ; light frame, so even navy shows
+        push 32
+        push 32
+        mov  ax, dx
+        dec  ax
+        push ax
+        mov  ax, cx
+        dec  ax
+        push ax
+        call FillRect
+        push bx                     ; the colour itself
+        push 30
+        push 30
+        push dx
+        push cx
+        call FillRect
+        add  cx, 37
+        cmp  cx, 300
+        jl   .same_row
+        mov  cx, 16
+        add  dx, 40
+.same_row:
+        inc  bx
+        cmp  bx, NUM_COLOURS
+        jb   .sq
+        mov  cx, 16
+.dot:   push C_WHITE
+        push 186
+        push cx
+        call PutPixel
+        add  cx, 2
+        cmp  cx, 304
+        jb   .dot
+        push 1
+        push C_WHITE
+        push str_colour_test
+        push 6
+        push 84
+        call DrawText
+        pop  dx
+        pop  cx
+        pop  bx
+        pop  ax
+        ret
+
+; ============================================================================
+;  MANUAL MODULE 3 - LEVEL MAP AND TILE DRAWING
+;  orig_map is never changed.  work_map is the copy used while playing.
+;  Every collision and block test reads the map through GetTile.
+; ============================================================================
+
+; The level, 60 x 12 tiles.  0 sky, 1 ground, 2 brick, 3 "?" coin,
+; 4 "?" mushroom, 5 empty, 6-9 pipe, 10 stair, 11 coin, 12 pole,
+; 13 castle wall, 14 castle door.  Each row is drawn in the comment.
+orig_map:
+        ; row  0  ............................................................
+        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+        ; row  1  ............................................................
+        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+        ; row  2  ...................................................|........
+        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,12,0,0,0,0,0,0,0,0
+        ; row  3  ...................................................|........
+        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,12,0,0,0,0,0,0,0,0
+        ; row  4  ......................................oooo.........|........
+        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+        db 0,0,0,0,0,0,0,0,11,11,11,11,0,0,0,0,0,0,0,0,0,12,0,0,0,0,0,0,0,0
+        ; row  5  ...................................................|..W.W.W.
+        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,12,0,0,13,0,13,0,13,0
+        ; row  6  ....C..M.BBBC.....o.........BMBC................S..|..WWWWW.
+        db 0,0,0,0,3,0,0,4,0,2,2,2,3,0,0,0,0,0,11,0,0,0,0,0,0,0,0,0,2,4
+        db 2,3,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,10,0,0,12,0,0,13,13,13,13,13,0
+        ; row  7  ....................[]..oo.......ooo..BBBB.....SS..|..WWDWW.
+        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,6,7,0,0,11,11,0,0,0,0
+        db 0,0,0,11,11,11,0,0,2,2,2,2,0,0,0,0,0,10,10,0,0,12,0,0,13,13,14,13,13,0
+        ; row  8  ...............[]...{}........................SSS..|..WWDWW.
+        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,6,7,0,0,0,8,9,0,0,0,0,0,0,0,0
+        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,10,10,10,0,0,12,0,0,13,13,14,13,13,0
+        ; row  9  ...............{}...{}.......................SSSS..S..WWDWW.
+        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,8,9,0,0,0,8,9,0,0,0,0,0,0,0,0
+        db 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,10,10,10,10,0,0,10,0,0,13,13,14,13,13,0
+        ; row 10  ########################..#######...########################
+        db 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,1,1,1,1
+        db 1,1,1,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1
+        ; row 11  ########################..#######...########################
+        db 1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,1,1,1,1
+        db 1,1,1,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1
+
+tile_gfx:                           ; picture of every tile code 0..14
+        dw 0, tile_ground, tile_brick, tile_question, tile_question
+        dw tile_empty, tile_pipe_tl, tile_pipe_tr, tile_pipe_bl, tile_pipe_br
+        dw tile_stair, spr_coin, tile_pole, tile_brick, tile_door  ; castle = bricks
+tile_flags:                         ; tiles with no see-through pixels are
+        dw 0, SPR_OPAQUE, SPR_OPAQUE, SPR_OPAQUE, SPR_OPAQUE  ; drawn faster
+        dw SPR_OPAQUE, SPR_OPAQUE, SPR_OPAQUE, 0, 0
+        dw SPR_OPAQUE, 0, 0, SPR_OPAQUE, SPR_OPAQUE
+
+; ResetMap - copy the original map over the working map with one block
+; move (REP MOVSB, 720 bytes).   Keeps: all registers
+ResetMap:
+        push cx
+        push si
+        push di
+        push es
+        push ds
+        pop  es
+        mov  si, orig_map
+        mov  di, work_map
+        mov  cx, MAP_BYTES
+        cld
+        rep  movsb
+        pop  es
+        pop  di
+        pop  si
+        pop  cx
+        ret
+
+; GetTile(px, py) - tile code at a world pixel.
+; Out: AX = tile.  Above or below the map = sky, left/right of the level =
+; ground (an invisible wall).  index = row*60 + col = row*64 - row*4 + col.
+; Keeps: everything except AX
+GetTile:
+        push bp
+        mov  bp, sp
+        push bx
+        push si
+        mov  ax, [bp+6]             ; py
+        cmp  ax, 0
+        jl   .sky
+        cmp  ax, PLAY_H
+        jge  .sky
+        mov  si, [bp+4]             ; px
+        cmp  si, 0
+        jl   .wall
+        cmp  si, LEVEL_W_PX
+        jge  .wall
+        shr  ax, 4                  ; row
+        shr  si, 4                  ; column
+        mov  bx, ax
+        shl  bx, 6
+        shl  ax, 2
+        sub  bx, ax                 ; BX = row*60
+        mov  al, [work_map+bx+si]
+        xor  ah, ah
+        jmp  .done
+.sky:   mov  ax, T_SKY
+        jmp  .done
+.wall:  mov  ax, T_GROUND
+.done:  pop  si
+        pop  bx
+        pop  bp
+        ret  4
+
+; SetTile(col, row, code) - change one tile of the WORKING map.
+; Keeps: all registers
+SetTile:
+        push bp
+        mov  bp, sp
+        push ax
+        push bx
+        push si
+        mov  si, [bp+4]             ; column
+        cmp  si, MAP_W
+        jae  .done
+        mov  ax, [bp+6]             ; row
+        cmp  ax, MAP_H
+        jae  .done
+        mov  bx, ax
+        shl  bx, 6
+        shl  ax, 2
+        sub  bx, ax                 ; row*60
+        mov  al, [bp+8]
+        mov  [work_map+bx+si], al
+.done:  pop  si
+        pop  bx
+        pop  ax
+        pop  bp
+        ret  6
+
+; SolidAt(px, py) - is the tile at this pixel solid (codes 1..10)?
+; Out: AX = 1 solid, 0 free.   Keeps: everything except AX
+SolidAt:
+        push bp
+        mov  bp, sp
+        push word [bp+6]
+        push word [bp+4]
+        call GetTile
+        cmp  ax, T_GROUND
+        jb   .no
+        cmp  ax, T_LAST_SOLID
+        ja   .no
+        mov  ax, 1
+        jmp  .done
+.no:    xor  ax, ax
+.done:  pop  bp
+        ret  4
+
+; DrawTile(x, y, code) - draw one tile at a screen position.
+; Keeps: all registers
+DrawTile:
+        push bp
+        mov  bp, sp
+        push ax
+        push bx
+        mov  bx, [bp+8]
+        cmp  bx, T_DOOR
+        ja   .done
+        shl  bx, 1                  ; word table
+        mov  ax, [tile_gfx+bx]
+        or   ax, ax
+        jz   .done                  ; sky is not drawn
+        push word [tile_flags+bx]
+        push ax
+        push word [bp+6]
+        push word [bp+4]
+        call DrawSprite
+.done:  pop  bx
+        pop  ax
+        pop  bp
+        ret  6
+
+; DrawMap - draw the 21 visible columns.  The first column is camera_x/16
+; and it starts at screen x = -(camera_x mod 16), so the level scrolls one
+; pixel at a time.  Row 0 is the HUD and is skipped.   Keeps: all registers
+DrawMap:
+        push ax
+        push bx
+        push cx
+        push dx
+        push si
+        push di
+        mov  bx, [camera_x]
+        shr  bx, 4                  ; BX = first column
+        mov  dx, [camera_x]
+        and  dx, 15
+        neg  dx                     ; DX = screen x of that column
+        mov  cx, VISIBLE_COLS
+.col:   cmp  bx, MAP_W
+        jae  .done
+        mov  si, 1                  ; SI = row
+        mov  di, MAP_W
+        add  di, bx                 ; DI = index of (row 1, column BX)
+.row:   mov  al, [work_map+di]
+        or   al, al
+        jz   .skip                  ; sky is already there
+        xor  ah, ah
+        push ax
+        mov  ax, si
+        shl  ax, 4                  ; y = row*16
+        push ax
+        push dx
+        call DrawTile
+.skip:  add  di, MAP_W              ; same column, next row
+        inc  si
+        cmp  si, MAP_H
+        jb   .row
+        inc  bx
+        add  dx, TILE_SIZE
+        loop .col
+.done:  pop  di
+        pop  si
+        pop  dx
+        pop  cx
+        pop  bx
+        pop  ax
+        ret
+
+; ============================================================================
+;  TEST CODE FOR MODULE 2 ONLY  (it is removed in module 3)
+;  Shows the colour test screen of Module 2 (a square of every
+;  game colour and a dotted line made with PutPixel), waits for a
+;  key and goes back to DOS.
 ; ============================================================================
 
 RunState:
+        call DrawColourTest
+        call WaitKey
         mov  word [game_state], ST_EXIT
         ret
 
-AllocFrameBuffer:                   ; real one comes in module 4
+; AllocFrameBuffer - there is no frame buffer yet (module 4), so we draw
+; straight on the screen: video memory is used as the "buffer".
+AllocFrameBuffer:
+        mov  word [fb_seg], VIDEO_SEG
         clc
         ret
 
+; WaitKey - wait for any key with the BIOS (INT 16h).  Our own keyboard
+; handler comes in module 5.   Keeps: all registers
+WaitKey:
+        push ax
+        mov  ah, 00h
+        int  16h
+        pop  ax
+        ret
+
 ShutdownProgram:
-        mov  dx, str_test
-        mov  ah, 09h
-        int  21h
+        call SetTextMode
         mov  ax, 4C00h
         int  21h
-
-str_test db 'Module 1 OK: skeleton assembled and ran the main loop.', 13, 10, '$'
 
 ; ============================================================================
 ;  EMPTY STUBS  -  these procedures are written in a later module.
 ;  They only let this version assemble and run; each one is replaced
 ;  by the real code in the module shown next to it.
 ; ============================================================================
-SetGraphicsMode:
-        ret                         ; real one in module 2
-SetPalette:
-        ret                         ; real one in module 2
+DrawSprite:
+        ret  8                      ; real one in module 3
+spr_coin:           db 0                    ; real one in module 3
+tile_brick:         db 0                    ; real one in module 3
+tile_door:          db 0                    ; real one in module 3
+tile_empty:         db 0                    ; real one in module 3
+tile_ground:        db 0                    ; real one in module 3
+tile_pipe_bl:       db 0                    ; real one in module 3
+tile_pipe_br:       db 0                    ; real one in module 3
+tile_pipe_tl:       db 0                    ; real one in module 3
+tile_pipe_tr:       db 0                    ; real one in module 3
+tile_pole:          db 0                    ; real one in module 3
+tile_question:      db 0                    ; real one in module 3
+tile_stair:         db 0                    ; real one in module 3
+ClearScreenColour:
+        ret  2                      ; real one in module 4
 InstallKeyboard:
         ret                         ; real one in module 5
 InstallTimer:
@@ -399,3 +891,5 @@ WaitTick:
         ret                         ; real one in module 5
 ChangeState:
         ret  2                      ; real one in module 8
+DrawText:
+        ret  10                     ; real one in module 8
