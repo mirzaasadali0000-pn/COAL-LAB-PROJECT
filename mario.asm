@@ -3,8 +3,8 @@
 ;  Team : 25F-3044 Abdul Rehman, 25F-3085 Mirza Asad Ali, 25F-3047 Umair Bilal
 ;  Build: nasm -f bin mario.asm -o MARIO.COM   (or BUILD.BAT)
 ;
-;  VERSION 6 OF 8  -  modules 1 to 6 are done.
-;  New in this version: Module 6 - Player Movement and Collision.
+;  VERSION 7 OF 8  -  modules 1 to 7 are done.
+;  New in this version: Module 7 - Enemies, Blocks and Items.
 ;  Procedures of later modules are empty stubs at the end of the file,
 ;  and a small test section shows what this module can do.
 ;
@@ -2328,11 +2328,976 @@ CheckFlagPole:
 .done:  pop  bx
         ret
 
+; ############################################################################
+;  MODULE 7 OF 8: ENEMIES, BLOCKS AND ITEMS
+;  Covers manual modules 11 (Enemies and Shells) and 12 (Blocks, Coins and Power-ups).
+; ############################################################################
+
 ; ============================================================================
-;  TEST CODE FOR MODULE 6 ONLY  (it is removed in module 7)
-;  Mario can walk, run, jump and stand on tiles, and the camera
-;  follows him.  If he falls in a pit he goes back to the start.
-;  No enemies, blocks or HUD yet.  Esc goes back to DOS.
+;  MANUAL MODULE 11 - ENEMIES AND SHELLS
+;  Every enemy is a 16-byte record in enemy_table (type, state, x, y, speed,
+;  direction, timer ...).  We go through the table with [si+EN_X] etc.
+; ============================================================================
+
+; Start positions: 4 Goombas and 2 Koopas, copied into enemy_table by
+; ResetEnemies.  Each record is:  db type, state
+;                                 dw x, 0 (the two fractions), y, speed
+;                                 db direction, timer, 0, 0 (falling speed),
+;                                    on ground, spare
+enemy_start:
+        ; Goomba, column 13 (before pipe 1)
+        db EN_GOOMBA, ES_WAITING
+        dw 208, 0, 144, GOOMBA_SPEED
+        db DIR_LEFT, 0, 0, 0, 1, 0
+        ; Goomba, column 31 - two side by side
+        db EN_GOOMBA, ES_WAITING
+        dw 496, 0, 144, GOOMBA_SPEED
+        db DIR_LEFT, 0, 0, 0, 1, 0
+        ; Goomba, column 32   for the stomp chain
+        db EN_GOOMBA, ES_WAITING
+        dw 512, 0, 144, GOOMBA_SPEED
+        db DIR_LEFT, 0, 0, 0, 1, 0
+        ; Goomba, column 43 (for the shell test)
+        db EN_GOOMBA, ES_WAITING
+        dw 688, 0, 144, GOOMBA_SPEED
+        db DIR_LEFT, 0, 0, 0, 1, 0
+        ; Koopa on the ground, column 37
+        db EN_KOOPA, ES_WAITING
+        dw 592, 0, 144, KOOPA_SPEED
+        db DIR_LEFT, 0, 0, 0, 1, 0
+        ; Koopa on the brick platform, column 39
+        db EN_KOOPA, ES_WAITING
+        dw 624, 0, 96, KOOPA_SPEED
+        db DIR_LEFT, 0, 0, 0, 1, 0
+        times 2*ENTITY_SIZE db 0    ; two empty slots
+enemy_start_end:
+
+; ResetEnemies - all enemies back to their start (REP MOVSB).
+ResetEnemies:
+        push cx
+        push si
+        push di
+        push es
+        push ds
+        pop  es
+        mov  si, enemy_start
+        mov  di, enemy_table
+        mov  cx, enemy_start_end-enemy_start
+        cld
+        rep  movsb
+        pop  es
+        pop  di
+        pop  si
+        pop  cx
+        ret
+
+; EntityVelocity(record) - Out: AX = +speed (facing right) or -speed.
+EntityVelocity:
+        push bp
+        mov  bp, sp
+        push si
+        mov  si, [bp+4]
+        mov  ax, [si+EN_SPEED]
+        cmp  byte [si+EN_DIR], DIR_LEFT
+        jne  .done
+        neg  ax
+.done:  pop  si
+        pop  bp
+        ret  2
+
+; EntityMoveX(record, speed) - move sideways; if the front edge is in a
+; solid tile, put the entity back against the wall.
+; Out: AX = 1 if it hit a wall.   Keeps: everything except AX
+EntityMoveX:
+        push bp
+        mov  bp, sp
+        push bx
+        push si
+        mov  si, [bp+4]
+        push word [bp+6]
+        lea  ax, [si+EN_XFR]
+        push ax
+        lea  ax, [si+EN_X]
+        push ax
+        call ApplyVelocity
+        mov  bx, [si+EN_X]          ; BX = front edge
+        cmp  word [bp+6], 0
+        jle  .probe
+        add  bx, 15
+.probe: push word [si+EN_Y]
+        push bx
+        call SolidAt
+        or   ax, ax
+        jnz  .wall
+        mov  ax, [si+EN_Y]
+        add  ax, 15
+        push ax
+        push bx
+        call SolidAt
+        or   ax, ax
+        jz   .done
+.wall:  and  bx, 0FFF0h
+        cmp  word [bp+6], 0
+        jle  .w_left
+        sub  bx, TILE_SIZE
+        jmp  .set
+.w_left:
+        add  bx, TILE_SIZE
+.set:   mov  [si+EN_X], bx
+        mov  byte [si+EN_XFR], 0
+        mov  ax, 1
+.done:  pop  si
+        pop  bx
+        pop  bp
+        ret  4
+
+; EntityFall(record) - gravity: vy += 0.25 (max 4), y += vy, and stand on a
+; solid tile if there is one under it.   Keeps: all registers
+EntityFall:
+        push bp
+        mov  bp, sp
+        push ax
+        push bx
+        push si
+        mov  si, [bp+4]
+        mov  ax, [si+EN_VY]
+        add  ax, GRAVITY
+        cmp  ax, MAX_FALL
+        jle  .vy_ok
+        mov  ax, MAX_FALL
+.vy_ok: mov  [si+EN_VY], ax
+        push ax
+        lea  ax, [si+EN_YFR]
+        push ax
+        lea  ax, [si+EN_Y]
+        push ax
+        call ApplyVelocity
+        mov  bx, [si+EN_Y]
+        add  bx, 16                 ; row under its feet
+        mov  ax, [si+EN_X]
+        add  ax, 2
+        push bx
+        push ax
+        call SolidAt
+        or   ax, ax
+        jnz  .land
+        mov  ax, [si+EN_X]
+        add  ax, 13
+        push bx
+        push ax
+        call SolidAt
+        or   ax, ax
+        jnz  .land
+        mov  byte [si+EN_GROUND], 0
+        jmp  .done
+.land:  and  bx, 0FFF0h
+        sub  bx, 16
+        mov  [si+EN_Y], bx
+        mov  byte [si+EN_YFR], 0
+        mov  word [si+EN_VY], 0
+        mov  byte [si+EN_GROUND], 1
+.done:  pop  si
+        pop  bx
+        pop  ax
+        pop  bp
+        ret  2
+
+; EntitiesOverlap(record1, record2) - Out: AX = 1 if two 16x16 boxes touch.
+EntitiesOverlap:
+        push bp
+        mov  bp, sp
+        push bx
+        push si
+        push di
+        mov  si, [bp+4]
+        mov  di, [bp+6]
+        mov  bx, [di+EN_Y]
+        add  bx, 15
+        push bx
+        mov  bx, [di+EN_X]
+        add  bx, 15
+        push bx
+        push word [di+EN_Y]
+        push word [di+EN_X]
+        mov  bx, [si+EN_Y]
+        add  bx, 15
+        push bx
+        mov  bx, [si+EN_X]
+        add  bx, 15
+        push bx
+        push word [si+EN_Y]
+        push word [si+EN_X]
+        call RectOverlap
+        pop  di
+        pop  si
+        pop  bx
+        pop  bp
+        ret  4
+
+; CountActiveEnemies - Out: AX = enemies in play (not waiting, not gone).
+CountActiveEnemies:
+        push cx
+        push si
+        xor  ax, ax
+        mov  si, enemy_table
+        mov  cx, MAX_ENEMIES
+.next:  cmp  byte [si+EN_TYPE], EN_NONE
+        je   .skip
+        cmp  byte [si+EN_STATE], ES_WAITING
+        je   .skip
+        cmp  byte [si+EN_STATE], ES_GONE
+        je   .skip
+        inc  ax
+.skip:  add  si, ENTITY_SIZE
+        loop .next
+        pop  si
+        pop  cx
+        ret
+
+; EnemyBumpOthers(record) - a walking enemy that touches another enemy
+; (waiting, walking or a still shell) turns to walk away from it.
+; Keeps: all registers
+EnemyBumpOthers:
+        push bp
+        mov  bp, sp
+        push ax
+        push cx
+        push si
+        push di
+        mov  si, [bp+4]
+        mov  di, enemy_table
+        mov  cx, MAX_ENEMIES
+.next:  cmp  di, si
+        je   .skip
+        cmp  byte [di+EN_TYPE], EN_NONE
+        je   .skip
+        cmp  byte [di+EN_STATE], ES_WALKING
+        jbe  .test                  ; waiting (0) or walking (1)
+        cmp  byte [di+EN_STATE], ES_SHELL
+        jne  .skip
+.test:  push di
+        push si
+        call EntitiesOverlap
+        or   ax, ax
+        jz   .skip
+        mov  byte [si+EN_DIR], DIR_RIGHT
+        mov  ax, [di+EN_X]
+        cmp  ax, [si+EN_X]
+        jle  .skip
+        mov  byte [si+EN_DIR], DIR_LEFT  ; the other one is on the right
+.skip:  add  di, ENTITY_SIZE
+        loop .next
+        pop  di
+        pop  si
+        pop  cx
+        pop  ax
+        pop  bp
+        ret  2
+
+; EnemyWalk(record) - one step of a Goomba or Koopa: turn at walls, a Koopa
+; also turns at the edge of a platform (a Goomba walks off and falls),
+; turn at other enemies, then gravity.
+; Keeps: all registers (BX:DL = old x, to undo a step at an edge)
+EnemyWalk:
+        push bp
+        mov  bp, sp
+        push ax
+        push bx
+        push cx
+        push dx
+        push si
+        mov  si, [bp+4]
+        mov  bx, [si+EN_X]
+        mov  dl, [si+EN_XFR]
+        push si
+        call EntityVelocity
+        mov  cx, ax                 ; CX = speed with direction
+        push cx
+        push si
+        call EntityMoveX
+        or   ax, ax
+        jnz  .turn
+        cmp  byte [si+EN_TYPE], EN_KOOPA
+        jne  .bump
+        cmp  byte [si+EN_GROUND], 1
+        jne  .bump
+        mov  ax, [si+EN_X]          ; is there floor under the front foot?
+        cmp  cx, 0
+        jle  .foot
+        add  ax, 15
+.foot:  push bx
+        mov  bx, [si+EN_Y]
+        add  bx, 16
+        push bx
+        push ax
+        call SolidAt
+        pop  bx
+        or   ax, ax
+        jnz  .bump
+        mov  [si+EN_X], bx          ; no floor: step back ...
+        mov  [si+EN_XFR], dl
+.turn:  xor  byte [si+EN_DIR], 1    ; ... and turn round
+.bump:  push si
+        call EnemyBumpOthers
+        push si
+        call EntityFall
+        pop  si
+        pop  dx
+        pop  cx
+        pop  bx
+        pop  ax
+        pop  bp
+        ret  2
+
+; ShellHitsEnemies(shell) - a sliding shell removes every enemy it touches,
+; +500 points each.
+ShellHitsEnemies:
+        push bp
+        mov  bp, sp
+        push ax
+        push cx
+        push si
+        push di
+        mov  si, [bp+4]
+        mov  di, enemy_table
+        mov  cx, MAX_ENEMIES
+.next:  cmp  di, si
+        je   .skip
+        cmp  byte [di+EN_TYPE], EN_NONE
+        je   .skip
+        cmp  byte [di+EN_STATE], ES_FLAT
+        je   .skip
+        cmp  byte [di+EN_STATE], ES_GONE
+        je   .skip
+        push di
+        push si
+        call EntitiesOverlap
+        or   ax, ax
+        jz   .skip
+        mov  byte [di+EN_STATE], ES_GONE
+        push 500
+        call AddScore
+.skip:  add  di, ENTITY_SIZE
+        loop .next
+        pop  di
+        pop  si
+        pop  cx
+        pop  ax
+        pop  bp
+        ret  2
+
+; UpdateEnemies - frame step 4.  For each record (SI = enemy_table + i*16):
+;   waiting: start walking when within one tile of the screen (max 8 active)
+;   walking: EnemyWalk
+;   flat:    removed after about 1 s
+;   shell:   still shell, only falls
+;   sliding: 3 px a frame, bounces off walls, kills enemies, falls
+; Anything that falls below the map or is 32 px left of the screen is gone.
+; Keeps: all registers
+UpdateEnemies:
+        push ax
+        push bx
+        push si
+        xor  bx, bx                 ; BX = record number
+.next:  mov  si, bx
+        shl  si, 4
+        add  si, enemy_table
+        mov  al, [si+EN_STATE]
+        cmp  byte [si+EN_TYPE], EN_NONE
+        je   .skip_far
+        cmp  al, ES_WAITING
+        je   .waiting
+        cmp  al, ES_WALKING
+        je   .walking
+        cmp  al, ES_FLAT
+        je   .flat
+        cmp  al, ES_SHELL
+        je   .shell
+        cmp  al, ES_SLIDING
+        je   .sliding
+.skip_far:
+        jmp  .skip
+.waiting:
+        mov  ax, [camera_x]
+        add  ax, ACTIVATE_MARGIN
+        cmp  [si+EN_X], ax
+        jge  .skip_far
+        call CountActiveEnemies
+        cmp  ax, MAX_ACTIVE
+        jae  .skip_far
+        mov  byte [si+EN_STATE], ES_WALKING
+        jmp  .skip
+.walking:
+        push si
+        call EnemyWalk
+        jmp  .remove_test
+.flat:  dec  byte [si+EN_TIMER]
+        jnz  .skip_far
+        mov  byte [si+EN_STATE], ES_GONE
+        jmp  .skip
+.shell: cmp  byte [si+EN_TIMER], 0  ; timer = grace frames after a kick/stop
+        je   .shell_fall
+        dec  byte [si+EN_TIMER]
+.shell_fall:
+        push si
+        call EntityFall
+        jmp  .remove_test
+.sliding:
+        cmp  byte [si+EN_TIMER], 0
+        je   .slide
+        dec  byte [si+EN_TIMER]
+.slide: push si
+        call EntityVelocity
+        push ax
+        push si
+        call EntityMoveX
+        or   ax, ax
+        jz   .slide_hit
+        xor  byte [si+EN_DIR], 1    ; bounce off the wall
+.slide_hit:
+        push si
+        call ShellHitsEnemies
+        push si
+        call EntityFall
+.remove_test:
+        cmp  word [si+EN_Y], PLAY_H
+        jge  .remove
+        mov  ax, [camera_x]
+        sub  ax, LEFT_BEHIND
+        cmp  [si+EN_X], ax
+        jge  .skip
+.remove:
+        mov  byte [si+EN_STATE], ES_GONE
+.skip:  inc  bx
+        cmp  bx, MAX_ENEMIES
+        jae  .end
+        jmp  .next
+.end:   pop  si
+        pop  bx
+        pop  ax
+        ret
+
+; StompScore - stomp chain points: 100, 200, 400 ... 8000 from the word
+; table stomp_points (index = stomps since he last stood on the ground),
+; the 11th stomp and later give a life.   Keeps: all registers
+StompScore:
+        push bx
+        mov  bl, [stomp_chain]
+        xor  bh, bh
+        cmp  bx, 10
+        jae  .one_up
+        shl  bx, 1
+        push word [stomp_points+bx]
+        call AddScore
+        inc  byte [stomp_chain]
+        jmp  .done
+.one_up:
+        push SCORE_1UP
+        call AddScore
+.done:  pop  bx
+        ret
+
+; MarioBounce - after a stomp: up at 3 px a frame, higher if Space is held.
+MarioBounce:
+        mov  word [mario_vy], STOMP_BOUNCE
+        mov  byte [jumping], 0
+        cmp  byte [in_jump_held], 0
+        je   .done
+        mov  word [mario_vy], STOMP_BOUNCE_HI
+        mov  byte [jumping], 1
+.done:  mov  byte [on_ground], 0
+        ret
+
+; KickShell(shell) - a still shell slides away from Mario at 3 px a frame,
+; +400.  For 8 frames it ignores Mario so the kick cannot hurt him.
+; Keeps: all registers
+KickShell:
+        push bp
+        mov  bp, sp
+        push ax
+        push si
+        mov  si, [bp+4]
+        mov  byte [si+EN_DIR], DIR_LEFT
+        mov  ax, [mario_world_x]
+        cmp  ax, [si+EN_X]
+        jge  .go                    ; Mario on the right: slide left
+        mov  byte [si+EN_DIR], DIR_RIGHT
+.go:    mov  byte [si+EN_STATE], ES_SLIDING
+        mov  word [si+EN_SPEED], SHELL_SPEED
+        mov  byte [si+EN_TIMER], KICK_GRACE
+        push 400
+        call AddScore
+        pop  si
+        pop  ax
+        pop  bp
+        ret  2
+
+; HurtMario - Mario touched an enemy (Section 5.7):
+;   blinking -> nothing; Super -> Small, HP 1, 2 s blinking; Small -> dies.
+HurtMario:
+        cmp  word [invuln_timer], 0
+        jne  .done
+        cmp  byte [form], FORM_SUPER
+        jne  .dies
+        push FORM_SMALL
+        call SetForm
+        mov  byte [hp], 1
+        mov  word [invuln_timer], INVULN_TICKS
+        jmp  .done
+.dies:  mov  byte [hp], 0
+        mov  byte [death_cause], DEATH_ENEMY
+.done:  ret
+
+; ResolveMarioEnemies - frame step 5.  For each enemy touching Mario:
+;   walking enemy: stomp -> Goomba flat / Koopa becomes a shell, chain
+;                  points, bounce.  Side hit -> HurtMario.
+;   still shell:   kicked (+400), never hurts.
+;   sliding shell: stomp -> it stops (chain points, bounce). Side hit hurts.
+; "Moving down" is decided once at the start (BX), so two enemies stomped in
+; the same frame both count as stomps.   Keeps: all registers
+ResolveMarioEnemies:
+        push ax
+        push bx
+        push cx
+        push si
+        xor  bx, bx
+        cmp  word [mario_vy], 0
+        jle  .known
+        mov  bx, 1
+.known: mov  si, enemy_table
+        mov  cx, MAX_ENEMIES
+.next:  cmp  byte [si+EN_TYPE], EN_NONE
+        je   .skip_far
+        cmp  byte [si+EN_STATE], ES_WALKING
+        je   .check
+        cmp  byte [si+EN_STATE], ES_SHELL
+        je   .check
+        cmp  byte [si+EN_STATE], ES_SLIDING
+        je   .check
+.skip_far:
+        jmp  .skip
+.check: push si
+        call MarioOverlaps
+        or   ax, ax
+        jz   .skip_far
+        push bx
+        push word [si+EN_Y]
+        call IsStomp                ; AX = 1 stomp, 0 side hit
+        cmp  byte [si+EN_STATE], ES_SHELL
+        je   .still_shell
+        cmp  byte [si+EN_STATE], ES_SLIDING
+        je   .sliding_shell
+        or   ax, ax                 ; ---- walking enemy ----
+        jz   .hurt
+        mov  byte [si+EN_STATE], ES_FLAT
+        mov  byte [si+EN_TIMER], FLAT_TICKS
+        cmp  byte [si+EN_TYPE], EN_GOOMBA
+        je   .stomped
+        mov  byte [si+EN_STATE], ES_SHELL
+        mov  byte [si+EN_TIMER], KICK_GRACE
+.stomped:
+        call StompScore
+        call MarioBounce
+        jmp  .skip
+.hurt:  call HurtMario
+        jmp  .skip
+.still_shell:
+        cmp  byte [si+EN_TIMER], 0
+        jne  .skip                  ; grace frames
+        push si
+        call KickShell
+        or   ax, ax
+        jz   .skip
+        call MarioBounce            ; kicked it from above: bounce too
+        jmp  .skip
+.sliding_shell:
+        cmp  byte [si+EN_TIMER], 0
+        jne  .skip
+        or   ax, ax
+        jz   .hurt
+        mov  byte [si+EN_STATE], ES_SHELL
+        mov  byte [si+EN_TIMER], KICK_GRACE
+        call StompScore
+        call MarioBounce
+.skip:  add  si, ENTITY_SIZE
+        dec  cx
+        jz   .end
+        jmp  .next
+.end:   pop  si
+        pop  cx
+        pop  bx
+        pop  ax
+        ret
+
+; DrawEnemies - draw every enemy on the screen: Goomba, flat Goomba, Koopa
+; (mirrored when it walks right) or shell.   Keeps: all registers
+DrawEnemies:
+        push ax
+        push bx
+        push cx
+        push dx
+        push si
+        mov  si, enemy_table
+        mov  cx, MAX_ENEMIES
+.next:  cmp  byte [si+EN_TYPE], EN_NONE
+        je   .skip
+        mov  al, [si+EN_STATE]
+        cmp  al, ES_GONE
+        je   .skip
+        xor  dx, dx                 ; flags
+        mov  bx, spr_goomba
+        cmp  byte [si+EN_TYPE], EN_GOOMBA
+        jne  .koopa
+        cmp  al, ES_FLAT
+        jne  .draw
+        mov  bx, spr_goomba_flat
+        jmp  .draw
+.koopa: mov  bx, spr_shell
+        cmp  al, ES_SHELL
+        jae  .draw                  ; shell or sliding shell
+        mov  bx, spr_koopa
+        cmp  byte [si+EN_DIR], DIR_RIGHT
+        jne  .draw
+        mov  dx, SPR_MIRROR
+.draw:  push word [si+EN_X]
+        call WorldToScreen
+        push ax
+        call IsOnScreen
+        or   ax, ax
+        jz   .skip
+        push dx
+        push bx
+        push word [si+EN_Y]
+        push word [si+EN_X]
+        call WorldToScreen
+        push ax
+        call DrawSprite
+.skip:  add  si, ENTITY_SIZE
+        loop .next
+        pop  si
+        pop  dx
+        pop  cx
+        pop  bx
+        pop  ax
+        ret
+
+; ============================================================================
+;  MANUAL MODULE 12 - BLOCKS, COINS AND POWER-UPS
+;  Only work_map is changed here; orig_map stays as it was.
+; ============================================================================
+
+; ResetItems - remove all mushrooms and coin pops (REP STOSB with zeros).
+ResetItems:
+        push ax
+        push cx
+        push di
+        push es
+        push ds
+        pop  es
+        mov  di, item_table
+        mov  cx, MAX_ITEMS*ENTITY_SIZE
+        xor  al, al
+        cld
+        rep  stosb
+        pop  es
+        pop  di
+        pop  cx
+        pop  ax
+        ret
+
+; AddCoin - coins + 1; at 100 coins back to 0 and one extra life.
+AddCoin:
+        inc  word [coins]
+        cmp  word [coins], 100
+        jb   .done
+        mov  word [coins], 0
+        push SCORE_1UP
+        call AddScore
+.done:  ret
+
+; SpawnItem(type, x, y) - put a mushroom or a coin pop in a free item slot.
+; Keeps: all registers
+SpawnItem:
+        push bp
+        mov  bp, sp
+        push ax
+        push cx
+        push si
+        mov  si, item_table
+        mov  cx, MAX_ITEMS
+.find:  cmp  byte [si+EN_TYPE], IT_NONE
+        je   .found
+        add  si, ENTITY_SIZE
+        loop .find
+        jmp  .done                  ; no free slot
+.found: mov  al, [bp+4]
+        mov  [si+EN_TYPE], al
+        mov  ax, [bp+6]
+        mov  [si+EN_X], ax
+        mov  ax, [bp+8]
+        mov  [si+EN_Y], ax
+        mov  word [si+EN_XFR], 0    ; both fraction bytes
+        mov  word [si+EN_SPEED], MUSHROOM_SPEED
+        mov  byte [si+EN_DIR], DIR_RIGHT
+        mov  byte [si+EN_TIMER], COINPOP_TICKS
+        mov  word [si+EN_VY], 0
+        mov  byte [si+EN_GROUND], 0
+        cmp  byte [bp+4], IT_COINPOP
+        jne  .done
+        mov  word [si+EN_VY], COINPOP_SPEED
+.done:  pop  si
+        pop  cx
+        pop  ax
+        pop  bp
+        ret  6
+
+; ProcessBlockHit - frame step 5.  If Mario's head hit a tile this frame:
+;   brick:          Small -> nothing, Super -> broken (sky), +50
+;   "?" with coin:  becomes empty, coin pops out, +200, coins + 1
+;   "?" mushroom:   becomes empty, a mushroom appears on top
+; Keeps: all registers (BX = column, CX = row, DX = x of the block)
+ProcessBlockHit:
+        push ax
+        push bx
+        push cx
+        push dx
+        mov  bx, [block_hit_col]
+        cmp  bx, 0FFFFh
+        je   .done
+        mov  word [block_hit_col], 0FFFFh
+        mov  cx, [block_hit_row]
+        mov  dx, bx
+        shl  dx, 4
+        mov  ax, cx
+        shl  ax, 4
+        push ax
+        push dx
+        call GetTile
+        cmp  ax, T_BRICK
+        je   .brick
+        cmp  ax, T_QCOIN
+        je   .qblock
+        cmp  ax, T_QMUSH
+        je   .qblock
+        jmp  .done
+.brick: cmp  byte [form], FORM_SUPER
+        jne  .done
+        push T_SKY
+        push cx
+        push bx
+        call SetTile
+        push 50
+        call AddScore
+        jmp  .done
+.qblock:
+        push T_EMPTY                ; AX keeps the block type
+        push cx
+        push bx
+        call SetTile                ; each "?" block works only once
+        mov  bx, cx
+        shl  bx, 4
+        sub  bx, TILE_SIZE          ; BX = y just above the block
+        push bx                     ; inputs for SpawnItem: y, x, type
+        push dx
+        cmp  ax, T_QCOIN
+        jne  .mushroom
+        push IT_COINPOP
+        call SpawnItem
+        push 200
+        call AddScore
+        call AddCoin
+        jmp  .done
+.mushroom:
+        push IT_MUSHROOM
+        call SpawnItem
+.done:  pop  dx
+        pop  cx
+        pop  bx
+        pop  ax
+        ret
+
+; CoinAt(px, py) - if there is a coin tile here: take it (+200, coins + 1).
+CoinAt:
+        push bp
+        mov  bp, sp
+        push ax
+        push bx
+        push word [bp+6]
+        push word [bp+4]
+        call GetTile
+        cmp  ax, T_COIN
+        jne  .done
+        push T_SKY
+        mov  bx, [bp+6]
+        shr  bx, 4
+        push bx
+        mov  bx, [bp+4]
+        shr  bx, 4
+        push bx
+        call SetTile
+        push 200
+        call AddScore
+        call AddCoin
+.done:  pop  bx
+        pop  ax
+        pop  bp
+        ret  4
+
+; CollectMapCoins - coins are not solid; Mario takes every coin his hitbox
+; touches.  We test both sides of the hitbox at the top, top+15 and bottom.
+; Keeps: all registers
+CollectMapCoins:
+        push ax
+        push bx
+        push cx
+        push dx
+        mov  cx, [mario_world_x]
+        add  cx, HB_LEFT
+        mov  dx, [mario_world_x]
+        add  dx, HB_RIGHT
+        mov  bx, [mario_world_y]    ; BX = height being tested
+        mov  ax, 3                  ; AX = 3 heights: top, top+15, bottom
+.height:
+        push bx
+        push cx
+        call CoinAt
+        push bx
+        push dx
+        call CoinAt
+        add  bx, 15                 ; next: top+15, then the bottom
+        cmp  ax, 2
+        jne  .next
+        mov  bx, [mario_world_y]
+        add  bx, [mario_height]
+        dec  bx
+.next:  dec  ax
+        jnz  .height
+        pop  dx
+        pop  cx
+        pop  bx
+        pop  ax
+        ret
+
+; UpdateItems - frame step 4 for items.
+;   mushroom: 1 px a frame, turns at walls, falls; gone in a pit or when it
+;             leaves the screen on the left
+;   coin pop: goes up for 10 frames, then gone
+; Keeps: all registers
+UpdateItems:
+        push ax
+        push cx
+        push si
+        mov  si, item_table
+        mov  cx, MAX_ITEMS
+.next:  cmp  byte [si+EN_TYPE], IT_MUSHROOM
+        je   .mushroom
+        cmp  byte [si+EN_TYPE], IT_COINPOP
+        jne  .skip
+        push word [si+EN_VY]        ; coin pop
+        lea  ax, [si+EN_YFR]
+        push ax
+        lea  ax, [si+EN_Y]
+        push ax
+        call ApplyVelocity
+        dec  byte [si+EN_TIMER]
+        jnz  .skip
+        jmp  .remove
+.mushroom:
+        push si
+        call EntityVelocity
+        push ax
+        push si
+        call EntityMoveX
+        or   ax, ax
+        jz   .fall
+        xor  byte [si+EN_DIR], 1
+.fall:  push si
+        call EntityFall
+        cmp  word [si+EN_Y], PLAY_H
+        jge  .remove
+        mov  ax, [si+EN_X]
+        add  ax, TILE_SIZE
+        cmp  ax, [camera_x]
+        jg   .skip
+.remove:
+        mov  byte [si+EN_TYPE], IT_NONE
+.skip:  add  si, ENTITY_SIZE
+        loop .next
+        pop  si
+        pop  cx
+        pop  ax
+        ret
+
+; ResolveMarioItems - Mario touches a mushroom: +1000, Small becomes Super
+; (HP 2, feet stay); already Super = points only.   Keeps: all registers
+ResolveMarioItems:
+        push ax
+        push cx
+        push si
+        mov  si, item_table
+        mov  cx, MAX_ITEMS
+.next:  cmp  byte [si+EN_TYPE], IT_MUSHROOM
+        jne  .skip
+        push si
+        call MarioOverlaps
+        or   ax, ax
+        jz   .skip
+        mov  byte [si+EN_TYPE], IT_NONE
+        push 1000
+        call AddScore
+        cmp  byte [form], FORM_SUPER
+        je   .skip
+        push FORM_SUPER
+        call SetForm
+        mov  byte [hp], 2
+.skip:  add  si, ENTITY_SIZE
+        loop .next
+        pop  si
+        pop  cx
+        pop  ax
+        ret
+
+; DrawItems - draw mushrooms and coin pops that are on the screen.
+DrawItems:
+        push ax
+        push bx
+        push cx
+        push si
+        mov  si, item_table
+        mov  cx, MAX_ITEMS
+.next:  mov  bx, spr_mushroom
+        cmp  byte [si+EN_TYPE], IT_MUSHROOM
+        je   .draw
+        mov  bx, spr_coin
+        cmp  byte [si+EN_TYPE], IT_COINPOP
+        jne  .skip
+.draw:  push word [si+EN_X]
+        call WorldToScreen
+        push ax
+        call IsOnScreen
+        or   ax, ax
+        jz   .skip
+        push 0
+        push bx
+        push word [si+EN_Y]
+        push word [si+EN_X]
+        call WorldToScreen
+        push ax
+        call DrawSprite
+.skip:  add  si, ENTITY_SIZE
+        loop .next
+        pop  si
+        pop  cx
+        pop  bx
+        pop  ax
+        ret
+
+; ============================================================================
+;  TEST CODE FOR MODULE 7 ONLY  (it is removed in module 8)
+;  Enemies, shells, "?" blocks, bricks, coins and mushrooms work.
+;  Score and coins are counted but there is no HUD yet (module 8).
+;  If Mario dies (enemy or pit) the level simply starts again.
+;  Esc goes back to DOS.
 ; ============================================================================
 
 RunState:
@@ -2341,7 +3306,11 @@ RunState:
         jne  .go
         call ResetMap
         call ResetMario
+        call ResetEnemies
+        call ResetItems
         mov  word [camera_x], 0
+        mov  byte [death_cause], DEATH_NONE
+        mov  word [block_hit_col], 0FFFFh
         mov  byte [test_ready], 1
 .go:    push SC_ESC
         call KeyHit
@@ -2351,15 +3320,27 @@ RunState:
         jmp  .done
 .play:  call ReadPlayerInput
         call UpdateMario
-        mov  word [block_hit_col], 0FFFFh   ; block hits come in module 7
+        call UpdateEnemies
+        call UpdateItems
+        call ResolveMarioEnemies
+        call ResolveMarioItems
+        call CollectMapCoins
+        call ProcessBlockHit
+        cmp  word [invuln_timer], 0
+        je   .dead
+        dec  word [invuln_timer]
+.dead:  cmp  byte [death_cause], DEATH_NONE
+        jne  .again
         call CheckPit
         or   ax, ax
         jz   .camera
-        mov  byte [test_ready], 0   ; fell in a pit: start again
+.again: mov  byte [test_ready], 0   ; died: start the level again
 .camera:
         call UpdateCamera
         call ClearFrameBuffer
         call DrawMap
+        call DrawItems
+        call DrawEnemies
         call DrawMario
         call CopyFrameBuffer
         inc  word [frame_count]
@@ -2381,6 +3362,8 @@ ShutdownProgram:
 ;  They only let this version assemble and run; each one is replaced
 ;  by the real code in the module shown next to it.
 ; ============================================================================
+AddScore:
+        ret  2                      ; real one in module 8
 ChangeState:
         ret  2                      ; real one in module 8
 DrawText:

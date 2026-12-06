@@ -1,18 +1,18 @@
-MODULE 6 OF 8 - PLAYER MOVEMENT AND COLLISION
+MODULE 7 OF 8 - ENEMIES, BLOCKS AND ITEMS
 ============================================================
 
-Made by : Mirza Asad Ali (25F-3085)
-Version : modules 1 to 6 are done
+Made by : Umair Bilal (25F-3047)
+Version : modules 1 to 7 are done
 
 NEW IN THIS VERSION
 -------------------
-8.8 fixed-point physics (walk, run, friction, jump, variable jump height, gravity), walking animation, tile collision on both axes, RectOverlap, stomp test, pit and flag pole tests.
+Goombas, Koopas, shells (kick, slide, kill), stomp chain, hurt and invulnerability, "?" blocks, bricks, map coins, coin pop, mushroom.
 
 HOW TO TEST (in DOSBox)
 -----------------------
 BUILD
 MARIO
-Run MARIO: walk with the arrows, run with Left Shift, jump with Space. The camera follows Mario. Fall in a pit to start again. Esc exits.
+Run MARIO: stomp enemies, kick shells, hit blocks, take the mushroom. If Mario dies the level starts again (no lives, HUD or screens yet). Esc exits.
 
 NOTE
 ----
@@ -20,8 +20,8 @@ Procedures that belong to later modules are empty stubs at the end
 of mario.asm, and a small "TEST CODE" section shows what this module
 can do.  Both are removed when the next module is added.
 
-Lines added since the last version  : 547
-Lines removed since the last version: 28
-Total lines in mario.asm            : 2387
+Lines added since the last version  : 991
+Lines removed since the last version: 8
+Total lines in mario.asm            : 3370
 
 test_screen.png shows what this version looks like when it runs.
