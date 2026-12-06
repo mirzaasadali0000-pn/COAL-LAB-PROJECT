@@ -1,18 +1,18 @@
-MODULE 5 OF 8 - KEYBOARD AND TIMER INTERRUPTS
+MODULE 6 OF 8 - PLAYER MOVEMENT AND COLLISION
 ============================================================
 
 Made by : Mirza Asad Ali (25F-3085)
-Version : modules 1 to 5 are done
+Version : modules 1 to 6 are done
 
 NEW IN THIS VERSION
 -------------------
-Our own INT 09h (key_state / key_hit tables, E0h prefix, EOI) and INT 08h (PIT at 30 Hz, chaining to the old handler), WaitTick, the game clock.
+8.8 fixed-point physics (walk, run, friction, jump, variable jump height, gravity), walking animation, tile collision on both axes, RectOverlap, stomp test, pit and flag pole tests.
 
 HOW TO TEST (in DOSBox)
 -----------------------
 BUILD
 MARIO
-Run MARIO: hold Right / Left arrow to scroll smoothly at 30 frames a second. Esc goes back to DOS and the DOS keyboard still works.
+Run MARIO: walk with the arrows, run with Left Shift, jump with Space. The camera follows Mario. Fall in a pit to start again. Esc exits.
 
 NOTE
 ----
@@ -20,8 +20,8 @@ Procedures that belong to later modules are empty stubs at the end
 of mario.asm, and a small "TEST CODE" section shows what this module
 can do.  Both are removed when the next module is added.
 
-Lines added since the last version  : 282
-Lines removed since the last version: 32
-Total lines in mario.asm            : 1868
+Lines added since the last version  : 547
+Lines removed since the last version: 28
+Total lines in mario.asm            : 2387
 
 test_screen.png shows what this version looks like when it runs.

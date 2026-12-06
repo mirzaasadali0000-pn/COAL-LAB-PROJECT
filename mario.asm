@@ -3,8 +3,8 @@
 ;  Team : 25F-3044 Abdul Rehman, 25F-3085 Mirza Asad Ali, 25F-3047 Umair Bilal
 ;  Build: nasm -f bin mario.asm -o MARIO.COM   (or BUILD.BAT)
 ;
-;  VERSION 5 OF 8  -  modules 1 to 5 are done.
-;  New in this version: Module 5 - Keyboard and Timer Interrupts.
+;  VERSION 6 OF 8  -  modules 1 to 6 are done.
+;  New in this version: Module 6 - Player Movement and Collision.
 ;  Procedures of later modules are empty stubs at the end of the file,
 ;  and a small test section shows what this module can do.
 ;
@@ -1802,12 +1802,537 @@ UpdateClock:
 .done:  pop  ax
         ret
 
+; ############################################################################
+;  MODULE 6 OF 8: PLAYER MOVEMENT AND COLLISION
+;  Covers manual modules 9 (Player Movement and Physics) and 10 (Collision Detection).
+; ############################################################################
+
 ; ============================================================================
-;  TEST CODE FOR MODULE 5 ONLY  (it is removed in module 6)
-;  Our own keyboard and timer handlers are installed.  The main loop
-;  now runs one frame every timer tick (30 a second).  Hold Right /
-;  Left to scroll the level smoothly (2 px a frame, both keys can be
-;  held), Esc goes back to DOS.
+;  MANUAL MODULE 9 - PLAYER MOVEMENT AND PHYSICS (8.8 fixed point)
+; ============================================================================
+
+; ReadPlayerInput - frame step 2: copy the keys Mario needs.
+ReadPlayerInput:
+        push ax
+        mov  al, [key_state+SC_LEFT]
+        mov  [in_left], al
+        mov  al, [key_state+SC_RIGHT]
+        mov  [in_right], al
+        mov  al, [key_state+SC_LSHIFT]
+        mov  [in_run], al
+        mov  al, [key_state+SC_SPACE]
+        mov  [in_jump_held], al
+        push SC_SPACE
+        call KeyHit
+        mov  [in_jump_pressed], al
+        pop  ax
+        ret
+
+; ApplyVelocity(addr_whole, addr_frac, speed) - position += speed.
+; The fraction byte gets the low byte of the speed (this may carry); the
+; whole word gets the high byte of the speed (sign extended with CBW) plus
+; that carry (ADC).   Keeps: all registers
+ApplyVelocity:
+        push bp
+        mov  bp, sp
+        push ax
+        push bx
+        push si
+        mov  bx, [bp+4]             ; -> whole pixels
+        mov  si, [bp+6]             ; -> fraction
+        mov  ax, [bp+8]             ; speed
+        add  [si], al
+        mov  al, ah
+        cbw                         ; CBW does not touch the carry flag
+        adc  [bx], ax
+        pop  si
+        pop  bx
+        pop  ax
+        pop  bp
+        ret  6
+
+; ResetMario - Small Mario standing at the start of the level.
+ResetMario:
+        mov  word [mario_world_x], MARIO_START_X
+        mov  byte [mario_world_x_fr], 0
+        mov  word [mario_world_y], MARIO_START_Y
+        mov  byte [mario_world_y_fr], 0
+        mov  word [mario_vx], 0
+        mov  word [mario_vy], 0
+        mov  word [mario_height], SMALL_H
+        mov  byte [form], FORM_SMALL
+        mov  byte [hp], 1
+        mov  byte [on_ground], 1
+        mov  byte [jumping], 0
+        mov  word [invuln_timer], 0
+        mov  byte [stomp_chain], 0
+        mov  byte [facing], FACE_RIGHT
+        mov  byte [pose], POSE_STAND
+        mov  byte [mario_hidden], 0
+        mov  byte [in_jump_pressed], 0
+        ret
+
+; SetForm(form) - Small (16 px) <-> Super (32 px), keeping his feet where
+; they are: new top = feet - new height.   Keeps: all registers
+SetForm:
+        push bp
+        mov  bp, sp
+        push ax
+        push bx
+        mov  bx, [mario_world_y]
+        add  bx, [mario_height]     ; BX = feet
+        mov  ax, [bp+4]
+        mov  [form], al
+        mov  ax, SMALL_H
+        cmp  byte [form], FORM_SUPER
+        jne  .h
+        mov  ax, SUPER_H
+.h:     mov  [mario_height], ax
+        sub  bx, ax
+        mov  [mario_world_y], bx
+        pop  bx
+        pop  ax
+        pop  bp
+        ret  2
+
+; UpdateMario - frame step 3:
+;   a) remember last frame's feet (for the stomp test)
+;   b) walk / run / brake / friction / speed limit
+;   c) start a jump (only on the ground), shorter jump if Space is let go
+;   d) gravity, never faster than MAX_FALL
+;   e) move left/right, then up/down, with tile collision
+;   f) pick the picture: stand, walk (two frames, legs move) or jump
+; Keeps: all registers (BX = speed limit, CX = minus speed limit)
+UpdateMario:
+        push ax
+        push bx
+        push cx
+        push dx
+        mov  ax, [mario_world_y]    ; a)
+        add  ax, [mario_height]
+        mov  [prev_feet], ax
+        mov  bx, MAX_WALK           ; b) walk limit, or run limit with Shift
+        cmp  byte [in_run], 0
+        je   .limit
+        mov  bx, MAX_RUN
+.limit: mov  cx, bx
+        neg  cx
+        mov  ax, [mario_vx]
+        mov  dl, [in_right]
+        cmp  dl, [in_left]
+        je   .friction              ; both keys or none: slow down
+        or   dl, dl
+        jz   .go_left
+        mov  byte [facing], FACE_RIGHT
+        cmp  ax, bx
+        jg   .slow_down             ; Shift let go while running fast
+        add  ax, WALK_ACCEL         ; (also brakes when moving left)
+        cmp  ax, bx
+        jle  .store
+        mov  ax, bx
+        jmp  .store
+.go_left:
+        mov  byte [facing], FACE_LEFT
+        cmp  ax, cx
+        jl   .slow_down
+        sub  ax, WALK_ACCEL
+        cmp  ax, cx
+        jge  .store
+        mov  ax, cx
+        jmp  .store
+.slow_down:                         ; above the limit: friction brings the
+        cmp  ax, 0                  ; speed back towards the limit
+        jl   .sd_neg
+        sub  ax, FRICTION
+        cmp  ax, bx
+        jge  .store
+        mov  ax, bx
+        jmp  .store
+.sd_neg:
+        add  ax, FRICTION
+        cmp  ax, cx
+        jle  .store
+        mov  ax, cx
+        jmp  .store
+.friction:                          ; no key: friction towards 0 (he slides)
+        cmp  ax, 0
+        je   .store
+        jl   .f_neg
+        sub  ax, FRICTION
+        jge  .store
+        xor  ax, ax
+        jmp  .store
+.f_neg: add  ax, FRICTION
+        jle  .store
+        xor  ax, ax
+.store: mov  [mario_vx], ax
+        cmp  byte [in_jump_pressed], 0  ; c) jump only from the ground
+        je   .no_jump
+        cmp  byte [on_ground], 1
+        jne  .no_jump
+        mov  word [mario_vy], JUMP_SPEED
+        mov  byte [on_ground], 0
+        mov  byte [jumping], 1
+.no_jump:
+        mov  ax, [mario_vy]
+        cmp  ax, 0
+        jl   .rising
+        mov  byte [jumping], 0      ; falling: the jump is over
+        jmp  .gravity
+.rising:                            ; Space let go while still going up fast:
+        cmp  byte [jumping], 0      ; cut the jump short (stomp bounces are
+        je   .gravity               ; never cut)
+        cmp  byte [in_jump_held], 0
+        jne  .gravity
+        cmp  ax, JUMP_CUT
+        jge  .gravity
+        mov  word [mario_vy], JUMP_CUT
+.gravity:                           ; d)
+        mov  ax, [mario_vy]
+        add  ax, GRAVITY
+        cmp  ax, MAX_FALL
+        jle  .vy_ok
+        mov  ax, MAX_FALL
+.vy_ok: mov  [mario_vy], ax
+        call MoveMarioHorizontal    ; e)
+        call MoveMarioVertical
+        mov  byte [pose], POSE_JUMP ; f)
+        cmp  byte [on_ground], 1
+        jne  .done
+        mov  byte [pose], POSE_STAND
+        cmp  word [mario_vx], 0
+        je   .done
+        inc  byte [walk_anim]       ; walking: swap the two leg pictures
+        mov  byte [pose], POSE_RUN  ; every 4 frames
+        test byte [walk_anim], 4
+        jz   .done
+        mov  byte [pose], POSE_RUN2
+.done:  pop  dx
+        pop  cx
+        pop  bx
+        pop  ax
+        ret
+
+mario_sprites:                      ; [form*4 + pose]
+        dw spr_small_stand, spr_small_run, spr_small_run2, spr_small_jump
+        dw spr_super_stand, spr_super_run, spr_super_run2, spr_super_jump
+
+; DrawMario - picture for his form and pose, mirrored when he faces left,
+; tall when Super, blinking while invulnerable.   Keeps: all registers
+DrawMario:
+        push ax
+        push bx
+        push cx
+        cmp  byte [mario_hidden], 0
+        jne  .done
+        mov  bl, [form]
+        xor  bh, bh
+        shl  bx, 2                  ; form*4
+        mov  al, [pose]
+        xor  ah, ah
+        add  bx, ax
+        shl  bx, 1                  ; word table
+        mov  bx, [mario_sprites+bx]
+        xor  cx, cx
+        cmp  byte [facing], FACE_LEFT
+        jne  .f1
+        or   cx, SPR_MIRROR
+.f1:    cmp  byte [form], FORM_SUPER
+        jne  .f2
+        or   cx, SPR_TALL
+.f2:    cmp  word [invuln_timer], 0
+        je   .f3
+        or   cx, SPR_BLINK
+.f3:    push cx
+        push bx
+        push word [mario_world_y]
+        push word [mario_world_x]
+        call WorldToScreen
+        push ax
+        call DrawSprite
+.done:  pop  cx
+        pop  bx
+        pop  ax
+        ret
+
+; ============================================================================
+;  MANUAL MODULE 10 - COLLISION DETECTION
+;  Mario moves left/right first, then up/down, never more than 4 px a frame,
+;  and is pushed out of any solid tile he moved into.
+;  His hitbox: x+2 .. x+13 and y .. y+height-1.
+; ============================================================================
+
+; SolidSide(px) - any solid tile at x = px along Mario's body?  We test the
+; top, top+15 and the bottom: every tile touching his body has one of them.
+; Out: AX = 1 / 0.   Keeps: everything except AX
+SolidSide:
+        push bp
+        mov  bp, sp
+        push bx
+        mov  bx, [mario_world_y]
+        push bx
+        push word [bp+4]
+        call SolidAt
+        or   ax, ax
+        jnz  .done
+        add  bx, 15
+        push bx
+        push word [bp+4]
+        call SolidAt
+        or   ax, ax
+        jnz  .done
+        mov  bx, [mario_world_y]
+        add  bx, [mario_height]
+        dec  bx
+        push bx
+        push word [bp+4]
+        call SolidAt
+.done:  pop  bx
+        pop  bp
+        ret  2
+
+; MoveMarioHorizontal - x += vx, keep him inside 0..944, and if the tile in
+; front of him is solid, put him against it and stop him.
+; Keeps: all registers
+MoveMarioHorizontal:
+        push ax
+        push bx
+        push word [mario_vx]
+        push mario_world_x_fr
+        push mario_world_x
+        call ApplyVelocity
+        cmp  word [mario_world_x], 0
+        jge  .not_left
+        mov  word [mario_world_x], 0
+        jmp  .stop
+.not_left:
+        cmp  word [mario_world_x], MARIO_MAX_X
+        jle  .walls
+        mov  word [mario_world_x], MARIO_MAX_X
+.stop:  mov  byte [mario_world_x_fr], 0
+        mov  word [mario_vx], 0
+        jmp  .done
+.walls: mov  ax, [mario_vx]
+        cmp  ax, 0
+        je   .done
+        jl   .left
+        mov  bx, [mario_world_x]    ; moving right: test the right edge
+        add  bx, HB_RIGHT
+        push bx
+        call SolidSide
+        or   ax, ax
+        jz   .done
+        and  bx, 0FFF0h             ; left side of the wall tile
+        sub  bx, HB_RIGHT+1
+        mov  [mario_world_x], bx
+        jmp  .stop
+.left:  mov  bx, [mario_world_x]    ; moving left: test the left edge
+        add  bx, HB_LEFT
+        push bx
+        call SolidSide
+        or   ax, ax
+        jz   .done
+        and  bx, 0FFF0h
+        add  bx, TILE_SIZE-HB_LEFT
+        mov  [mario_world_x], bx
+        jmp  .stop
+.done:  pop  bx
+        pop  ax
+        ret
+
+; MoveMarioVertical - y += vy, then
+;   going up:   head in a solid tile -> put him just under it, vy = 0, and
+;               remember the tile (the one above the middle of his head if
+;               that one is solid) for the block step.
+;   going down: tile under his feet solid -> stand on it, vy = 0,
+;               on_ground = 1, stomp_chain = 0.  We test the pixel just
+;               under the feet, so standing still also counts.
+; Keeps: all registers (BX = y tested, CX/DX = left/right of hitbox)
+MoveMarioVertical:
+        push ax
+        push bx
+        push cx
+        push dx
+        push word [mario_vy]
+        push mario_world_y_fr
+        push mario_world_y
+        call ApplyVelocity
+        mov  cx, [mario_world_x]
+        add  cx, HB_LEFT
+        mov  dx, [mario_world_x]
+        add  dx, HB_RIGHT
+        cmp  word [mario_vy], 0
+        jge  .falling
+        mov  byte [on_ground], 0    ; ---- going up ----
+        mov  bx, [mario_world_y]
+        push bx
+        push cx
+        call SolidAt
+        or   ax, ax
+        jz   .try_right
+        mov  ax, cx                 ; AX = x of the corner that hit
+        jmp  .head_hit
+.try_right:
+        push bx
+        push dx
+        call SolidAt
+        or   ax, ax
+        jz   .done
+        mov  ax, dx
+.head_hit:
+        push ax
+        mov  ax, [mario_world_x]
+        add  ax, HB_CENTRE
+        push bx
+        push ax
+        call SolidAt                ; is the tile above the middle solid?
+        or   ax, ax
+        pop  ax
+        jz   .use_corner
+        mov  ax, [mario_world_x]
+        add  ax, HB_CENTRE
+.use_corner:
+        shr  ax, 4
+        mov  [block_hit_col], ax
+        mov  ax, bx
+        shr  ax, 4
+        mov  [block_hit_row], ax
+        inc  ax
+        shl  ax, 4                  ; first row under the block
+        mov  [mario_world_y], ax
+        mov  byte [mario_world_y_fr], 0
+        mov  word [mario_vy], 0
+        jmp  .done
+.falling:                           ; ---- going down ----
+        mov  bx, [mario_world_y]
+        add  bx, [mario_height]     ; pixel row under his feet
+        push bx
+        push cx
+        call SolidAt
+        or   ax, ax
+        jnz  .land
+        push bx
+        push dx
+        call SolidAt
+        or   ax, ax
+        jnz  .land
+        mov  byte [on_ground], 0
+        jmp  .done
+.land:  and  bx, 0FFF0h
+        sub  bx, [mario_height]
+        mov  [mario_world_y], bx
+        mov  byte [mario_world_y_fr], 0
+        mov  word [mario_vy], 0
+        mov  byte [on_ground], 1
+        mov  byte [stomp_chain], 0
+.done:  pop  dx
+        pop  cx
+        pop  bx
+        pop  ax
+        ret
+
+; RectOverlap(l1, t1, r1, b1, l2, t2, r2, b2) - do two boxes overlap?
+; Out: AX = 1 if l1 <= r2 and l2 <= r1 and t1 <= b2 and t2 <= b1.
+RectOverlap:
+        push bp
+        mov  bp, sp
+        mov  ax, [bp+4]
+        cmp  ax, [bp+16]
+        jg   .no
+        mov  ax, [bp+12]
+        cmp  ax, [bp+8]
+        jg   .no
+        mov  ax, [bp+6]
+        cmp  ax, [bp+18]
+        jg   .no
+        mov  ax, [bp+14]
+        cmp  ax, [bp+10]
+        jg   .no
+        mov  ax, 1
+        jmp  .done
+.no:    xor  ax, ax
+.done:  pop  bp
+        ret  16
+
+; MarioOverlaps(record) - does Mario's hitbox touch this 16x16 enemy/item?
+; Out: AX = 1 / 0.   Keeps: everything except AX
+MarioOverlaps:
+        push bp
+        mov  bp, sp
+        push bx
+        push si
+        mov  si, [bp+4]
+        mov  bx, [si+EN_Y]          ; box 2 = the entity
+        add  bx, 15
+        push bx
+        mov  bx, [si+EN_X]
+        add  bx, 15
+        push bx
+        push word [si+EN_Y]
+        push word [si+EN_X]
+        mov  bx, [mario_world_y]    ; box 1 = Mario's hitbox
+        add  bx, [mario_height]
+        dec  bx
+        push bx
+        mov  bx, [mario_world_x]
+        add  bx, HB_RIGHT
+        push bx
+        push word [mario_world_y]
+        mov  bx, [mario_world_x]
+        add  bx, HB_LEFT
+        push bx
+        call RectOverlap
+        pop  si
+        pop  bx
+        pop  bp
+        ret  2
+
+; IsStomp(enemy_y, falling) - stomp = Mario is moving down AND last frame his
+; feet were above the middle of the enemy.  Out: AX = 1 stomp, 0 side hit.
+IsStomp:
+        push bp
+        mov  bp, sp
+        cmp  word [bp+6], 0
+        je   .no
+        mov  ax, [bp+4]
+        add  ax, 8
+        cmp  [prev_feet], ax
+        jg   .no
+        mov  ax, 1
+        jmp  .done
+.no:    xor  ax, ax
+.done:  pop  bp
+        ret  4
+
+; CheckPit - Out: AX = 1 when the top of Mario is below the map (y >= 192).
+CheckPit:
+        xor  ax, ax
+        cmp  word [mario_world_y], PLAY_H
+        jl   .done
+        mov  ax, 1
+.done:  ret
+
+; CheckFlagPole - Out: AX = 1 when Mario's hitbox is in the pole's column.
+CheckFlagPole:
+        push bx
+        xor  ax, ax
+        mov  bx, [mario_world_x]
+        add  bx, HB_RIGHT
+        cmp  bx, FLAG_POLE_X
+        jl   .done
+        mov  bx, [mario_world_x]
+        add  bx, HB_LEFT
+        cmp  bx, FLAG_POLE_X+TILE_SIZE-1
+        jg   .done
+        mov  ax, 1
+.done:  pop  bx
+        ret
+
+; ============================================================================
+;  TEST CODE FOR MODULE 6 ONLY  (it is removed in module 7)
+;  Mario can walk, run, jump and stand on tiles, and the camera
+;  follows him.  If he falls in a pit he goes back to the start.
+;  No enemies, blocks or HUD yet.  Esc goes back to DOS.
 ; ============================================================================
 
 RunState:
@@ -1815,35 +2340,29 @@ RunState:
         cmp  byte [test_ready], 0
         jne  .go
         call ResetMap
+        call ResetMario
+        mov  word [camera_x], 0
         mov  byte [test_ready], 1
 .go:    push SC_ESC
         call KeyHit
         or   ax, ax
-        jz   .keys
+        jz   .play
         mov  word [game_state], ST_EXIT
         jmp  .done
-.keys:  cmp  byte [key_state+SC_RIGHT], 0
-        je   .no_right
-        add  word [camera_x], 2
-        cmp  word [camera_x], CAMERA_MAX
-        jle  .no_right
-        mov  word [camera_x], CAMERA_MAX
-.no_right:
-        cmp  byte [key_state+SC_LEFT], 0
-        je   .draw
-        sub  word [camera_x], 2
-        jge  .draw
-        mov  word [camera_x], 0
-.draw:  call ClearFrameBuffer
+.play:  call ReadPlayerInput
+        call UpdateMario
+        mov  word [block_hit_col], 0FFFFh   ; block hits come in module 7
+        call CheckPit
+        or   ax, ax
+        jz   .camera
+        mov  byte [test_ready], 0   ; fell in a pit: start again
+.camera:
+        call UpdateCamera
+        call ClearFrameBuffer
         call DrawMap
-        push 0                      ; Mario at his start, through the camera
-        push spr_small_stand
-        push MARIO_START_Y
-        push MARIO_START_X
-        call WorldToScreen
-        push ax
-        call DrawSprite
+        call DrawMario
         call CopyFrameBuffer
+        inc  word [frame_count]
 .done:  pop  ax
         ret
 
